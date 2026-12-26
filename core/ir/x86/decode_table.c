@@ -1635,6 +1635,41 @@ const instr_info_t * const op_instr[] =
     /* OP_xsaves64 */  &rex_w_extensions[6][1],
     /* OP_xrstors32 */  &rex_w_extensions[7][0],
     /* OP_xrstors64 */  &rex_w_extensions[7][1],
+
+    /* AVX512 VBMI */
+    /* OP_vpmultishiftqb, */ &evex_Wb_extensions[275][2],
+
+    /* AVX512 VBMI2 */
+    /* OP_vpcompressb, */ &evex_Wb_extensions[276][0],
+    /* OP_vpcompressw, */ &evex_Wb_extensions[276][2],
+    /* OP_vpexpandb,   */ &evex_Wb_extensions[277][0],
+    /* OP_vpexpandw,   */ &evex_Wb_extensions[277][2],
+    /* OP_vpshldw,     */ &evex_Wb_extensions[282][2],
+    /* OP_vpshldd,     */ &evex_Wb_extensions[283][0],
+    /* OP_vpshldq,     */ &evex_Wb_extensions[283][2],
+    /* OP_vpshrdw,     */ &evex_Wb_extensions[284][2],
+    /* OP_vpshrdd,     */ &evex_Wb_extensions[285][0],
+    /* OP_vpshrdq,     */ &evex_Wb_extensions[285][2],
+    /* OP_vpshldvw,    */ &evex_Wb_extensions[278][2],
+    /* OP_vpshldvd,    */ &evex_Wb_extensions[279][0],
+    /* OP_vpshldvq,    */ &evex_Wb_extensions[279][2],
+    /* OP_vpshrdvw,    */ &evex_Wb_extensions[280][2],
+    /* OP_vpshrdvd,    */ &evex_Wb_extensions[281][0],
+    /* OP_vpshrdvq,    */ &evex_Wb_extensions[281][2],
+    /* AVX512 BITALG */
+    /* OP_vpopcntb */     &evex_Wb_extensions[286][0],
+    /* OP_vpopcntw */     &evex_Wb_extensions[286][2],
+    /* OP_vpshufbitqmb */ &evex_Wb_extensions[287][0],
+
+    /* GFNI, EVEX-encoded */
+    /* OP_vgf2p8affineqb */    &vex_W_extensions[115][1],
+    /* OP_vgf2p8affineinvqb */ &vex_W_extensions[116][1],
+    /* OP_vgf2p8mulb */        &vex_W_extensions[114][0],
+
+    /* GFNI, legacy SSE-encoded */
+    /* OP_gf2p8affineqb */    &e_vex_extensions[154][0],
+    /* OP_gf2p8affineinvqb */ &e_vex_extensions[155][0],
+    /* OP_gf2p8mulb */        &e_vex_extensions[153][0],
 };
 
 
@@ -3926,7 +3961,7 @@ const instr_info_t prefix_extensions[][12] = {
     {VEX_W_EXT, 0x660f7e10, catUncategorized, "(vex_W ext 109)", xx, xx, xx, xx, xx, mrm|vex, x, 109},
     {INVALID, 0xf20f7e10, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
     {INVALID,   0x0f7e10, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
-    {OP_vmovq, 0xf30f7e40, catSIMD, "vmovq", Vdq, xx, Wq_dq, xx, xx, mrm|evex, x, tpe[61][6]},
+    {OP_vmovq, 0xf30f7e40, catSIMD, "vmovq", Vdq, xx, Wq_dq, xx, xx, mrm|evex|ttt1s, x, tpe[61][6]},
     {EVEX_Wb_EXT, 0x660f7e10, catUncategorized, "(evex_Wb ext 137)", xx, xx, xx, xx, xx, mrm|evex, x, 137},
     {INVALID, 0xf20f7e10, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
   }, /* prefix extension 52: all assumed to have Ib */
@@ -4068,7 +4103,7 @@ const instr_info_t prefix_extensions[][12] = {
     {INVALID, 0xf20fd610, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
     {INVALID,   0x0fd610, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
     {INVALID, 0xf30fd610, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
-    {OP_vmovq, 0x660fd640, catSIMD, "vmovq", Wq_dq, xx, Vq_dq, xx, xx, mrm|evex, x, tvexw[108][1]},
+    {OP_vmovq, 0x660fd640, catSIMD, "vmovq", Wq_dq, xx, Vq_dq, xx, xx, mrm|evex|ttt1s, x, tvexw[108][1]},
     {INVALID, 0xf20fd610, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
   }, /* prefix extension 62 */
   {
@@ -4484,11 +4519,11 @@ const instr_info_t prefix_extensions[][12] = {
     {INVALID,    0xf20ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, END_LIST},
     {INVALID,      0x0ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, END_LIST},
     {INVALID,    0xf30ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, END_LIST},
-    {OP_vpmaddwd, 0x660ff510, catSIMD, "vpmaddwd", Vx, xx, Hx, Wx, xx, mrm|vex|ttfvm, x, tpe[91][10]},
+    {OP_vpmaddwd, 0x660ff510, catSIMD, "vpmaddwd", Vx, xx, Hx, Wx, xx, mrm|vex, x, tpe[91][10]},
     {INVALID,    0xf20ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, END_LIST},
     {INVALID,   0x0ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
     {INVALID, 0xf30ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
-    {OP_vpmaddwd, 0x660ff500, catSIMD, "vpmaddwd", Ve, xx, KEw, He, We, mrm|evex, x, END_LIST},
+    {OP_vpmaddwd, 0x660ff500, catSIMD, "vpmaddwd", Ve, xx, KEw, He, We, mrm|evex|ttfvm, x, END_LIST},
     {INVALID, 0xf20ff510, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
   }, /* prefix extension 92 */
   {
@@ -5883,7 +5918,7 @@ const instr_info_t prefix_extensions[][12] = {
     {INVALID,    0xf2387218, catUncategorized, "(bad)",   xx, xx, xx, xx, xx, no, x, NA},
     {INVALID,      0x387218, catUncategorized, "(bad)",   xx, xx, xx, xx, xx, no, x, NA},
     {EVEX_Wb_EXT,0xf3387208, catUncategorized, "(evex_Wb ext 272)", xx, xx, xx, xx, xx, mrm|evex|ttnone, x, 272},
-    {INVALID,    0x66387218, catUncategorized, "(bad)",   xx, xx, xx, xx, xx, no, x, NA},
+    {EVEX_Wb_EXT,0x66387218, catUncategorized, "(evex_Wb ext 280)", xx, xx, xx, xx, xx, mrm|evex|ttnone, x, 280},
     {EVEX_Wb_EXT,0xf2387218, catUncategorized, "(evex_Wb ext 271)",   xx, xx, xx, xx, xx, mrm|evex|ttnone, x, 271},
   }
 };
@@ -6029,20 +6064,20 @@ const instr_info_t e_vex_extensions[][3] = {
     {INVALID, 0x6638db18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
   }, { /* e_vex ext 32 */
     {OP_aesenc,  0x6638dc18, catSIMD, "aesenc",  Vdq, xx, Wdq,Vdq, xx, mrm|reqp, x, END_LIST},
-    {OP_vaesenc, 0x6638dc18, catSIMD, "vaesenc",  Vdq, xx, Hdq,Wdq, xx, mrm|vex|reqp, x, END_LIST},
-    {INVALID, 0x6638dc18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesenc, 0x6638dc18, catSIMD, "vaesenc",  Vdq, xx, Hdq,Wdq, xx, mrm|vex|reqp, x, tevexwb[291][0]},
+    {EVEX_Wb_EXT, 0x6638dc18, catUncategorized, "(evex_Wb ext 291)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 291},
   }, { /* e_vex ext 33 */
     {OP_aesenclast,  0x6638dd18, catSIMD, "aesenclast",Vdq,xx,Wdq,Vdq,xx, mrm|reqp, x, END_LIST},
-    {OP_vaesenclast, 0x6638dd18, catSIMD, "vaesenclast",Vdq,xx,Hdq,Wdq,xx, mrm|vex|reqp, x, END_LIST},
-    {INVALID, 0x6638dd18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesenclast, 0x6638dd18, catSIMD, "vaesenclast",Vdq,xx,Hdq,Wdq,xx, mrm|vex|reqp, x, tevexwb[292][0]},
+    {EVEX_Wb_EXT, 0x6638dd18, catUncategorized, "(evex_Wb ext 292)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 292},
   }, { /* e_vex ext 34 */
     {OP_aesdec,  0x6638de18, catSIMD, "aesdec",  Vdq, xx, Wdq,Vdq, xx, mrm|reqp, x, END_LIST},
-    {OP_vaesdec, 0x6638de18, catSIMD, "vaesdec",  Vdq, xx, Hdq,Wdq, xx, mrm|vex|reqp, x, END_LIST},
-    {INVALID, 0x6638de18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesdec, 0x6638de18, catSIMD, "vaesdec",  Vdq, xx, Hdq,Wdq, xx, mrm|vex|reqp, x, tevexwb[293][0]},
+    {EVEX_Wb_EXT, 0x6638de18, catUncategorized, "(evex_Wb ext 293)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 293},
   }, { /* e_vex ext 35 */
     {OP_aesdeclast,  0x6638df18, catSIMD, "aesdeclast",Vdq,xx,Wdq,Vdq,xx, mrm|reqp, x, END_LIST},
-    {OP_vaesdeclast, 0x6638df18, catSIMD, "vaesdeclast",Vdq,xx,Hdq,Wdq,xx, mrm|vex|reqp, x, END_LIST},
-    {INVALID, 0x6638df18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesdeclast, 0x6638df18, catSIMD, "vaesdeclast",Vdq,xx,Hdq,Wdq,xx, mrm|vex|reqp, x, tevexwb[294][0]},
+    {EVEX_Wb_EXT, 0x6638df18, catUncategorized, "(evex_Wb ext 294)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 294},
   }, { /* e_vex ext 36 */
     {OP_pextrb,   0x663a1418, catSIMD, "pextrb", Rd_Mb, xx, Vb_dq, Ib, xx, mrm|reqp, x, END_LIST},
     {OP_vpextrb,  0x663a1418, catSIMD, "vpextrb", Rd_Mb, xx, Vb_dq, Ib, xx, mrm|vex|reqp, x, tvex[36][2]},
@@ -6130,8 +6165,8 @@ const instr_info_t e_vex_extensions[][3] = {
     {INVALID, 0x663a6318, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
   }, { /* e_vex ext 57 */
     {OP_pclmulqdq, 0x663a4418, catSIMD, "pclmulqdq", Vdq, xx, Wdq, Ib, Vdq, mrm|reqp, x, END_LIST},
-    {OP_vpclmulqdq,0x663a4418, catSIMD, "vpclmulqdq", Vdq, xx, Hdq, Wdq, Ib, mrm|vex|reqp, x, END_LIST},
-    {INVALID, 0x663a4418, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpclmulqdq,0x663a4418, catSIMD, "vpclmulqdq", Vdq, xx, Hdq, Wdq, Ib, mrm|vex|reqp, x, tevexwb[295][0]},
+    {EVEX_Wb_EXT, 0x663a4418, catUncategorized, "(evex_Wb ext 295)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 295},
   }, { /* e_vex ext 58 */
     {OP_aeskeygenassist, 0x663adf18, catSIMD, "aeskeygenassist",Vdq,xx,Wdq,Ib,xx,mrm|reqp,x,END_LIST},
     {OP_vaeskeygenassist,0x663adf18, catSIMD, "vaeskeygenassist",Vdq,xx,Wdq,Ib,xx,mrm|vex|reqp,x,END_LIST},
@@ -6512,6 +6547,18 @@ const instr_info_t e_vex_extensions[][3] = {
     {INVALID, 0x385308, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
     {VEX_W_EXT, 0x385308, catUncategorized, "(vex_W ext 113)", xx, xx, xx, xx, xx, mrm|vex|reqp|ttfvm, x, 113},
     {EVEX_Wb_EXT, 0x385308, catUncategorized, "(evex_Wb ext 270)", xx, xx, xx, xx, xx, mrm|reqp, x, 270},
+  }, { /* e_vex ext 153 */
+    {OP_gf2p8mulb, 0x6638cf18, catSIMD, "gf2p8mulb", Vdq, xx, Wdq, Vdq, xx, mrm|reqp, x, END_LIST},
+    {VEX_W_EXT, 0x6638cf18, catUncategorized, "(vex_W ext 114)", xx, xx, xx, xx, xx, mrm|vex|reqp, x, 114},
+    {EVEX_Wb_EXT, 0x6638cf18, catUncategorized, "(evex_Wb ext 290)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 290},
+  }, { /* e_vex ext 154 */
+    {OP_gf2p8affineqb, 0x663ace18, catSIMD, "gf2p8affineqb", Vdq, xx, Wdq, Ib, Vdq, mrm|reqp, x, END_LIST},
+    {VEX_W_EXT, 0x663ace18, catUncategorized, "(vex_W ext 115)", xx, xx, xx, xx, xx, mrm|vex|reqp, x, 115},
+    {EVEX_Wb_EXT, 0x663ace18, catUncategorized, "(evex_Wb ext 288)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 288},
+  }, { /* e_vex ext 155 */
+    {OP_gf2p8affineinvqb, 0x663acf18, catSIMD, "gf2p8affineinvqb", Vdq, xx, Wdq, Ib, Vdq, mrm|reqp, x, END_LIST},
+    {VEX_W_EXT, 0x663acf18, catUncategorized, "(vex_W ext 116)", xx, xx, xx, xx, xx, mrm|vex|reqp, x, 116},
+    {EVEX_Wb_EXT, 0x663acf18, catUncategorized, "(evex_Wb ext 289)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 289},
   },
 };
 
@@ -7283,14 +7330,14 @@ const byte third_byte_38_index[256] = {
     20, 21, 22, 23,  24, 25,148,149,  26, 27, 28, 29,  92, 93, 94, 95,  /* 2 */
     30, 31, 32, 33,  34, 35,112, 36,  37, 38, 39, 40,  41, 42, 43, 44,  /* 3 */
     45, 46,142,143, 156,113,114,115,   0,  0,  0,  0, 129,130,150,151,  /* 4 */
-   166,167,168,169,   0,171,  0,  0, 118,119,108,138,   0,  0,  0,  0,  /* 5 */
-     0,  0,  0,  0, 145,139,144,  0,   0,  0,  0,  0,   0,  0,  0,  0,  /* 6 */
-     0,  0,170,  0,   0,123,122,121, 116,117,135,136, 137,124,125,126,  /* 7 */
-    49, 50,103,  0,   0,  0,  0,  0, 141,147,140,146, 109,120,110,  0,  /* 8 */
+   166,167,168,169, 178,171,  0,  0, 118,119,108,138,   0,  0,  0,  0,  /* 5 */
+     0,  0,172,173, 145,139,144,  0,   0,  0,  0,  0,   0,  0,  0,  0,  /* 6 */
+   174,175,170,176,   0,123,122,121, 116,117,135,136, 137,124,125,126,  /* 7 */
+    49, 50,103,177,   0,  0,  0,  0, 141,147,140,146, 109,120,110,179,  /* 8 */
    104,105,106,107,   0,  0, 58, 59,  60, 61, 62, 63,  64, 65, 66, 67,  /* 9 */
    159,160,161,162,   0,  0, 68, 69,  70, 71, 72, 73,  74, 75, 76, 77,  /* A */
      0,  0,  0,  0, 157,158, 78, 79,  80, 81, 82, 83,  84, 85, 86, 87,  /* B */
-     0,  0,  0,  0, 155,  0,163,164, 154,165,131,132, 152,153,  0,  0,  /* C */
+     0,  0,  0,  0, 155,  0,163,164, 154,165,131,132, 152,153,  0,180,  /* C */
      0,  0,  0,  0,   0,  0,  0,  0,   0,  0,  0, 51,  52, 53, 54, 55,  /* D */
      0,  0,  0,  0,   0,  0,  0,  0,   0,  0,  0,  0,   0,  0,  0,  0,  /* E */
     47, 48,100, 99,   0,101,102, 98,   0,  0,  0,  0,   0,  0,  0,  0   /* F */
@@ -7488,7 +7535,19 @@ const instr_info_t third_byte_38[] = {
   {E_VEX_EXT, 0x66385308, catUncategorized, "(e_vex ext 152)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 152},/*169*/
   {PREFIX_EXT, 0x387208, catUncategorized, "(prefix ext 190)", xx, xx, xx, xx, xx, mrm|evex, x, 190},/*170*/
   /* AVX512 VPOPCNTDQ */
-  {EVEX_Wb_EXT, 0x66385518, catUncategorized, "(evex_Wb ext 274)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 274}/*171*/
+  {EVEX_Wb_EXT, 0x66385518, catUncategorized, "(evex_Wb ext 274)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 274},/*171*/
+  /* AVX512 VBMI2 and VBMI */
+  {EVEX_Wb_EXT, 0x66386218, catUncategorized, "(evex_Wb ext 277)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 277},/*172*/
+  {EVEX_Wb_EXT, 0x66386318, catUncategorized, "(evex_Wb ext 276)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 276},/*173*/
+  {EVEX_Wb_EXT, 0x66387018, catUncategorized, "(evex_Wb ext 278)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 278},/*174*/
+  {EVEX_Wb_EXT, 0x66387118, catUncategorized, "(evex_Wb ext 279)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 279},/*175*/
+  {EVEX_Wb_EXT, 0x66387318, catUncategorized, "(evex_Wb ext 281)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 281},/*176*/
+  {EVEX_Wb_EXT, 0x66388318, catUncategorized, "(evex_Wb ext 275)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 275},/*177*/
+  /* AVX512 BITALG */
+  {EVEX_Wb_EXT, 0x66385418, catUncategorized, "(evex_Wb ext 286)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 286},/*178*/
+  {EVEX_Wb_EXT, 0x66388f18, catUncategorized, "(evex_Wb ext 287)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 287},/*179*/
+  /* GFNI, EVEX-encoded */
+  {E_VEX_EXT, 0x6638cf18, catUncategorized, "(e_vex ext 153)", xx, xx, xx, xx, xx, mrm|reqp, x, 153},/*180*/
 };
 
 /* N.B.: every 0x3a instr so far has an immediate.  If a version w/o an immed
@@ -7503,12 +7562,12 @@ const byte third_byte_3a_index[256] = {
     16,17,18,76, 23, 0,62, 0, 54,55,25,26, 27, 0, 0, 0,  /* 4 */
     82,83, 0, 0, 78,79,84,85,  0, 0, 0, 0, 34,35,36,37,  /* 5 */
     19,20,21,22,  0, 0,86,87, 38,39,40,41, 42,43,44,45,  /* 6 */
-     0, 0, 0, 0,  0, 0, 0, 0, 46,47,48,49, 50,51,52,53,  /* 7 */
+    90,91,92,93,  0, 0, 0, 0, 46,47,48,49, 50,51,52,53,  /* 7 */
      0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  /* 8 */
      0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  /* 9 */
      0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  /* A */
      0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  /* B */
-     0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0, 89, 0, 0, 0,  /* C */
+     0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0, 89, 0,94,95,  /* C */
      0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0,24,  /* D */
      0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  /* E */
     56, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0   /* F */
@@ -7617,6 +7676,14 @@ const instr_info_t third_byte_3a[] = {
   {EVEX_Wb_EXT, 0x663a2518, catUncategorized, "(evex_Wb ext 188)", xx, xx, xx, xx, xx, mrm, x, 188},/*88*/
   /* SHA */
   {OP_sha1rnds4, 0x3acc18, catUncategorized, "sha1rnds4", Vdq, xx, Wdq, Ib, Vdq, mrm|reqp, x, END_LIST},/*89*/
+  /* AVX512 VBMI2 */
+  {EVEX_Wb_EXT, 0x663a7018, catUncategorized, "(evex_Wb ext 282)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 282},/*90*/
+  {EVEX_Wb_EXT, 0x663a7118, catUncategorized, "(evex_Wb ext 283)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 283},/*91*/
+  {EVEX_Wb_EXT, 0x663a7218, catUncategorized, "(evex_Wb ext 284)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 284},/*92*/
+  {EVEX_Wb_EXT, 0x663a7318, catUncategorized, "(evex_Wb ext 285)", xx, xx, xx, xx, xx, mrm|evex|reqp, x, 285},/*93*/
+  /* GFNI, EVEX-encoded */
+  {E_VEX_EXT, 0x663ace18, catUncategorized, "(e_vex ext 154)", xx, xx, xx, xx, xx, mrm|reqp, x, 154},/*94*/
+  {E_VEX_EXT, 0x663acf18, catUncategorized, "(e_vex ext 155)", xx, xx, xx, xx, xx, mrm|reqp, x, 155},/*95*/
 };
 
 /****************************************************************************
@@ -7970,6 +8037,15 @@ const instr_info_t vex_W_extensions[][2] = {
   }, { /* vex_W_ext 113 */
     {OP_vpdpwssds, 0x66385308, catUncategorized, "vpdpwssds", Ve, xx, He, We, xx, mrm|vex|ttfvm|reqp, x, tevexwb[270][0]},
     {INVALID,    0x663850, catUncategorized,   "(bad)", xx,xx, xx,  xx,xx,     no,x,NA},
+  }, { /* vex_W_ext 114 */
+    {OP_vgf2p8mulb, 0x6638cf18, catSIMD, "vgf2p8mulb", Vx, xx, Hx, Wx, xx, mrm|vex|reqp, x, tevexwb[290][0]},
+    {INVALID, 0x6638cf58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  }, { /* vex_W_ext 115 */
+    {INVALID, 0x663ace18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vgf2p8affineqb, 0x663ace58, catSIMD, "vgf2p8affineqb", Vx, xx, Hx, Wx, Ib, mrm|vex|reqp, x, tevexwb[288][2]},
+  }, { /* vex_W_ext 116 */
+    {INVALID, 0x663acf18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vgf2p8affineinvqb, 0x663acf58, catSIMD, "vgf2p8affineinvqb", Vx, xx, Hx, Wx, Ib, mrm|vex|reqp, x, tevexwb[289][2]},
   },
 };
 
@@ -8948,47 +9024,47 @@ const instr_info_t evex_Wb_extensions[][4] = {
     /* XXX: OP_v*gather* raise #UD if any pair of the index, mask, or destination
      * registers are identical.  We don't bother trying to detect that.
      */
-    {OP_vpgatherdd, 0x66389008, catSIMD, "vpgatherdd", Ve, KEw, KEw, MVd, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpgatherdd, 0x66389008, catSIMD, "vpgatherdd", Ve, KEw, KEw, MVd, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389018, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vpgatherdq, 0x66389048, catSIMD, "vpgatherdq", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpgatherdq, 0x66389048, catSIMD, "vpgatherdq", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389058, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 190 */
-    {OP_vpgatherqd, 0x66389108, catSIMD, "vpgatherqd", Ve, KEb, KEb, MVd, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpgatherqd, 0x66389108, catSIMD, "vpgatherqd", Ve, KEb, KEb, MVd, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389118, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vpgatherqq, 0x66389148, catSIMD, "vpgatherqq", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpgatherqq, 0x66389148, catSIMD, "vpgatherqq", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389158, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 191 */
-    {OP_vgatherdps, 0x66389208, catSIMD, "vgatherdps", Ve, KEw, KEw, MVd, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vgatherdps, 0x66389208, catSIMD, "vgatherdps", Ve, KEw, KEw, MVd, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389218, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vgatherdpd, 0x66389248, catSIMD, "vgatherdpd", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vgatherdpd, 0x66389248, catSIMD, "vgatherdpd", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389258, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 192 */
-    {OP_vgatherqps, 0x66389308, catSIMD, "vgatherqps", Ve, KEb, KEb, MVd, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vgatherqps, 0x66389308, catSIMD, "vgatherqps", Ve, KEb, KEb, MVd, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389318, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vgatherqpd, 0x66389348, catSIMD, "vgatherqpd", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vgatherqpd, 0x66389348, catSIMD, "vgatherqpd", Ve, KEb, KEb, MVq, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x66389358, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 193 */
     /* XXX: OP_v*scatter* raise #UD if any pair of the index, mask, or destination
      * registers are identical.  We don't bother trying to detect that.
      */
-    {OP_vpscatterdd, 0x6638a008, catSIMD, "vpscatterdd", MVd, KEw, KEw, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpscatterdd, 0x6638a008, catSIMD, "vpscatterdd", MVd, KEw, KEw, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a018, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vpscatterdq, 0x6638a048, catSIMD, "vpscatterdq", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpscatterdq, 0x6638a048, catSIMD, "vpscatterdq", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a058, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 194 */
-    {OP_vpscatterqd, 0x6638a108, catSIMD, "vpscatterqd", MVd, KEb, KEb, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpscatterqd, 0x6638a108, catSIMD, "vpscatterqd", MVd, KEb, KEb, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a118, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vpscatterqq, 0x6638a148, catSIMD, "vpscatterqq", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vpscatterqq, 0x6638a148, catSIMD, "vpscatterqq", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a158, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 195 */
-    {OP_vscatterdps, 0x6638a208, catSIMD, "vscatterdps", MVd, KEw, KEw, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vscatterdps, 0x6638a208, catSIMD, "vscatterdps", MVd, KEw, KEw, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a218, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vscatterdpd, 0x6638a248, catSIMD, "vscatterdpd", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vscatterdpd, 0x6638a248, catSIMD, "vscatterdpd", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a258, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 196 */
-    {OP_vscatterqps, 0x6638a308, catSIMD, "vscatterqps", MVd, KEb, KEb, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vscatterqps, 0x6638a308, catSIMD, "vscatterqps", MVd, KEb, KEb, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a318, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
-    {OP_vscatterqpd, 0x6638a348, catSIMD, "vscatterqpd", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttnone|nok0, x, END_LIST},
+    {OP_vscatterqpd, 0x6638a348, catSIMD, "vscatterqpd", MVq, KEb, KEb, Ve, xx, mrm|evex|reqp|ttt1s|nok0, x, END_LIST},
     {INVALID, 0x6638a358, catUncategorized, "(bad)", xx,xx,xx,xx,xx,no,x,NA},
   }, { /* evex_W_ext 197 */
        /* XXX i#1312: The encoding of this and the following gather prefetch instructions
@@ -9289,8 +9365,8 @@ const instr_info_t evex_Wb_extensions[][4] = {
   }, { /* evex_W_ext 252 */
     {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
     {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
-    {OP_vpermpd, 0x663a0148, catSIMD, "vpermpd", Vf, xx, KEw, Wf, Ib, mrm|evex|reqp, x, tevexwb[252][3]},
-    {OP_vpermpd, 0x663a0158, catSIMD, "vpermpd", Vf, xx, KEw, Mq, Ib, mrm|evex|reqp, x, tevexwb[94][2]},
+    {OP_vpermpd, 0x663a0148, catSIMD, "vpermpd", Vf, xx, KEb, Wf, Ib, mrm|evex|reqp|ttfv, x, tevexwb[252][3]},
+    {OP_vpermpd, 0x663a0158, catSIMD, "vpermpd", Vf, xx, KEb, Mq, Ib, mrm|evex|reqp|ttfv, x, tevexwb[94][2]},
   }, { /* evex_W_ext 253 */
     {OP_vrndscaless, 0x663a0a08, catUncategorized, "vrndscaless", Vdq, xx, KE1b, Ib, H12_dq, xop|mrm|evex|reqp|ttt1s, x, exop[244]},
     {OP_vrndscaless, 0x663a0a18, catUncategorized, "vrndscaless", Vdq, xx, KE1b, Ib, H12_dq, xop|mrm|evex|sae|reqp|ttt1s, x, exop[245]},
@@ -9404,6 +9480,111 @@ const instr_info_t evex_Wb_extensions[][4] = {
     {OP_vpopcntd, 0x66385518, catUncategorized, "vpopcntd", Ve, xx, KEd, Md, xx, mrm|evex|ttfv|reqp, x, END_LIST},
     {OP_vpopcntq, 0x66385548, catUncategorized, "vpopcntq", Ve, xx, KEq, We, xx, mrm|evex|ttfv|reqp, x, tevexwb[274][3]},
     {OP_vpopcntq, 0x66385558, catUncategorized, "vpopcntq", Ve, xx, KEq, Mq, xx, mrm|evex|ttfv|reqp, x, END_LIST},
+  },{ /* evex_W_ext 275 */
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpmultishiftqb, 0x66388348, catSIMD, "vpmultishiftqb", Ve, xx, KEq, He, We, mrm|evex|reqp|ttfv, x, tevexwb[275][3]},
+    {OP_vpmultishiftqb, 0x66388358, catSIMD, "vpmultishiftqb", Ve, xx, KEq, He, Mq, mrm|evex|reqp|ttfv, x, END_LIST},
+  },{ /* evex_W_ext 276 */
+    {OP_vpcompressb, 0x66386308, catSIMD, "vpcompressb", We, xx, KEq, Ve, xx, mrm|evex|reqp|ttt1s|inopsz1, x, END_LIST},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpcompressw, 0x66386348, catSIMD, "vpcompressw", We, xx, KEd, Ve, xx, mrm|evex|reqp|ttt1s|inopsz2, x, END_LIST},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 277 */
+    {OP_vpexpandb, 0x66386208, catSIMD, "vpexpandb", We, xx, KEq, Ve, xx, mrm|evex|reqp|ttt1s|inopsz1, x, END_LIST},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpexpandw, 0x66386248, catSIMD, "vpexpandw", We, xx, KEd, Ve, xx, mrm|evex|reqp|ttt1s|inopsz2, x, END_LIST},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 278 */
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpshldvw, 0x66387048, catSIMD, "vpshldvw", Ve, xx, KEd, He, We, mrm|evex|reqp|ttfvm, x, END_LIST},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 279 */
+    {OP_vpshldvd, 0x66387108, catSIMD, "vpshldvd", Ve, xx, KEw, He, We, mrm|evex|reqp|ttfv, x, tevexwb[279][1]},
+    {OP_vpshldvd, 0x66387118, catSIMD, "vpshldvd", Ve, xx, KEw, He, Md, mrm|evex|reqp|ttfv, x, END_LIST},
+    {OP_vpshldvq, 0x66387148, catSIMD, "vpshldvq", Ve, xx, KEb, He, We, mrm|evex|reqp|ttfv, x, tevexwb[279][3]},
+    {OP_vpshldvq, 0x66387158, catSIMD, "vpshldvq", Ve, xx, KEb, He, Mq, mrm|evex|reqp|ttfv, x, END_LIST},
+  },{ /* evex_W_ext 280 */
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpshrdvw, 0x66387248, catSIMD, "vpshrdvw", Ve, xx, KEd, He, We, mrm|evex|ttfvm, x, END_LIST},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 281 */
+    {OP_vpshrdvd, 0x66387308, catSIMD, "vpshrdvd", Ve, xx, KEw, He, We, mrm|evex|reqp|ttfv, x, tevexwb[281][1]},
+    {OP_vpshrdvd, 0x66387318, catSIMD, "vpshrdvd", Ve, xx, KEw, He, Md, mrm|evex|reqp|ttfv, x, END_LIST},
+    {OP_vpshrdvq, 0x66387348, catSIMD, "vpshrdvq", Ve, xx, KEb, He, We, mrm|evex|reqp|ttfv, x, tevexwb[281][3]},
+    {OP_vpshrdvq, 0x66387358, catSIMD, "vpshrdvq", Ve, xx, KEb, He, Mq, mrm|evex|reqp|ttfv, x, END_LIST},
+  },{ /* evex_W_ext 282 */
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpshldw, 0x663a7048, catSIMD, "vpshldw", Ve, xx, KEd, Ib, He, xop|mrm|evex|reqp|ttfvm, x, exop[257]},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 283 */
+    {OP_vpshldd, 0x663a7108, catSIMD, "vpshldd", Ve, xx, KEw, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[258]},
+    {OP_vpshldd, 0x663a7118, catSIMD, "vpshldd", Ve, xx, KEw, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[259]},
+    {OP_vpshldq, 0x663a7148, catSIMD, "vpshldq", Ve, xx, KEb, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[260]},
+    {OP_vpshldq, 0x663a7158, catSIMD, "vpshldq", Ve, xx, KEb, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[261]},
+  },{ /* evex_W_ext 284 */
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpshrdw, 0x663a7248, catSIMD, "vpshrdw", Ve, xx, KEd, Ib, He, xop|mrm|evex|reqp|ttfvm, x, exop[262]},
+    {INVALID, 0, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 285 */
+    {OP_vpshrdd, 0x663a7308, catSIMD, "vpshrdd", Ve, xx, KEw, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[263]},
+    {OP_vpshrdd, 0x663a7318, catSIMD, "vpshrdd", Ve, xx, KEw, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[264]},
+    {OP_vpshrdq, 0x663a7348, catSIMD, "vpshrdq", Ve, xx, KEb, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[265]},
+    {OP_vpshrdq, 0x663a7358, catSIMD, "vpshrdq", Ve, xx, KEb, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[266]},
+  },{ /* evex_W_ext 286 */
+    {OP_vpopcntb, 0x66385408, catSIMD, "vpopcntb", Ve, xx, KEq, We, xx, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x66385418, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpopcntw, 0x66385448, catSIMD, "vpopcntw", Ve, xx, KEd, We, xx, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x66385458, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 287 */
+    {OP_vpshufbitqmb, 0x66388f08, catSIMD, "vpshufbitqmb", KPq, xx, KEq, He, We, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x66388f18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0x66388f48, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0x66388f58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 288 */
+    {INVALID, 0x663ace08, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0x663ace18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vgf2p8affineqb, 0x663ace48, catSIMD, "vgf2p8affineqb", Ve, xx, KEq, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[267]},
+    {OP_vgf2p8affineqb, 0x663ace58, catSIMD, "vgf2p8affineqb", Ve, xx, KEq, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[268]},
+  },{ /* evex_W_ext 289 */
+    {INVALID, 0x663acf08, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0x663acf18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vgf2p8affineinvqb, 0x663acf48, catSIMD, "vgf2p8affineinvqb", Ve, xx, KEq, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[269]},
+    {OP_vgf2p8affineinvqb, 0x663acf58, catSIMD, "vgf2p8affineinvqb", Ve, xx, KEq, Ib, He, xop|mrm|evex|reqp|ttfv, x, exop[270]},
+  },{ /* evex_W_ext 290 */
+    {OP_vgf2p8mulb, 0x6638cf08, catSIMD, "vgf2p8mulb", Ve, xx, KEq, He, We, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x6638cf18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0x6638cf48, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {INVALID, 0x6638cf58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 291 */
+    {OP_vaesenc, 0x6638dc08, catSIMD, "vaesenc", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, tevexwb[291][2]},
+    {INVALID, 0x6638dc18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesenc, 0x6638dc48, catSIMD, "vaesenc", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x6638dc58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 292 */
+    {OP_vaesenclast, 0x6638dd08, catSIMD, "vaesenclast", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, tevexwb[292][2]},
+    {INVALID, 0x6638dd18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesenclast, 0x6638dd48, catSIMD, "vaesenclast", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x6638dd58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 293 */
+    {OP_vaesdec, 0x6638de08, catSIMD, "vaesdec", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, tevexwb[293][2]},
+    {INVALID, 0x6638de18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesdec, 0x6638de48, catSIMD, "vaesdec", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x6638de58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 294 */
+    {OP_vaesdeclast, 0x6638df08, catSIMD, "vaesdeclast", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, tevexwb[294][2]},
+    {INVALID, 0x6638df18, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vaesdeclast, 0x6638df48, catSIMD, "vaesdeclast", Ve, xx, He, We, xx, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x6638df58, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+  },{ /* evex_W_ext 295 */
+    {OP_vpclmulqdq, 0x663a4408, catSIMD, "vpclmulqdq", Ve, xx, He, We, Ib, mrm|evex|ttfvm|reqp, x, tevexwb[295][2]},
+    {INVALID, 0x663a4418, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
+    {OP_vpclmulqdq, 0x663a4448, catSIMD, "vpclmulqdq", Ve, xx, He, We, Ib, mrm|evex|ttfvm|reqp, x, END_LIST},
+    {INVALID, 0x663a4458, catUncategorized, "(bad)", xx, xx, xx, xx, xx, no, x, NA},
   },
 };
 
@@ -10613,14 +10794,14 @@ const instr_info_t extra_operands[] =
     {OP_CONTD, 0x663a1818, catUncategorized, "vinsertf32x4 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
     {OP_CONTD, 0x663a1858, catUncategorized, "vinsertf64x2 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
     /* 172 */
-    {OP_CONTD, 0x663a1a58, catUncategorized, "vinsertf32x8 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
-    {OP_CONTD, 0x663a1a58, catUncategorized, "vinsertf64x4 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
+    {OP_CONTD, 0x663a1a58, catUncategorized, "vinsertf32x8 cont'd", xx, xx, Wqq, xx, xx, mrm|evex, x, END_LIST},
+    {OP_CONTD, 0x663a1a58, catUncategorized, "vinsertf64x4 cont'd", xx, xx, Wqq, xx, xx, mrm|evex, x, END_LIST},
     /* 174 */
     {OP_CONTD, 0x663a3818, catUncategorized, "vinserti32x4 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
     {OP_CONTD, 0x663a3858, catUncategorized, "vinserti64x2 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
     /* 176 */
-    {OP_CONTD, 0x663a3a18, catUncategorized, "vinserti32x8 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
-    {OP_CONTD, 0x663a3a58, catUncategorized, "vinserti64x4 cont'd", xx, xx, Wdq, xx, xx, mrm|evex, x, END_LIST},
+    {OP_CONTD, 0x663a3a18, catUncategorized, "vinserti32x8 cont'd", xx, xx, Wqq, xx, xx, mrm|evex, x, END_LIST},
+    {OP_CONTD, 0x663a3a58, catUncategorized, "vinserti64x4 cont'd", xx, xx, Wqq, xx, xx, mrm|evex, x, END_LIST},
     /* 178 */
     {OP_CONTD, 0x663a3e18, catUncategorized, "vpcmpub cont'd", xx, xx, We, xx, xx, evex|mrm, x, END_LIST},
     {OP_CONTD, 0x663a3f18, catUncategorized, "vpcmpb cont'd", xx, xx, We, xx, xx, evex|mrm, x, END_LIST},
@@ -10736,6 +10917,27 @@ const instr_info_t extra_operands[] =
     {OP_CONTD, 0xcf0f0171, catUncategorized, "<encls cont'd>", ecx, edx, edx, xx, xx, mrm, x, END_LIST},
     {OP_CONTD, 0xd70f0172, catUncategorized, "<enclu cont'd>", ecx, edx, edx, xx, xx, mrm, x, END_LIST},
     {OP_CONTD, 0xc00f0171, catUncategorized, "<enclv cont'd>", ecx, edx, edx, xx, xx, mrm, x, END_LIST},
+    /* AVX512 VBMI2 */
+    /* 257 */
+    {OP_CONTD, 0x663a7048, catUncategorized, "vpshldw cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, END_LIST},
+    /* 258 */
+    {OP_CONTD, 0x663a7108, catUncategorized, "vpshldd cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, tevexwb[283][1]},
+    {OP_CONTD, 0x663a7118, catUncategorized, "vpshldd cont'd", xx, xx, Md, xx, xx, mrm|evex|reqp, x, END_LIST},
+    {OP_CONTD, 0x663a7148, catUncategorized, "vpshldq cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, tevexwb[283][3]},
+    {OP_CONTD, 0x663a7158, catUncategorized, "vpshldq cont'd", xx, xx, Mq, xx, xx, mrm|evex|reqp, x, END_LIST},
+    /* 262 */
+    {OP_CONTD, 0x663a7248, catUncategorized, "vpshrdw cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, END_LIST},
+    /* 263 */
+    {OP_CONTD, 0x663a7308, catUncategorized, "vpshrdd cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, tevexwb[285][1]},
+    {OP_CONTD, 0x663a7318, catUncategorized, "vpshrdd cont'd", xx, xx, Md, xx, xx, mrm|evex|reqp, x, END_LIST},
+    {OP_CONTD, 0x663a7348, catUncategorized, "vpshrdq cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, tevexwb[285][3]},
+    {OP_CONTD, 0x663a7358, catUncategorized, "vpshrdq cont'd", xx, xx, Mq, xx, xx, mrm|evex|reqp, x, END_LIST},
+    /* 267 */
+    {OP_CONTD, 0x663ace48, catUncategorized, "vgf2p8affineqb cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, tevexwb[288][3]},
+    {OP_CONTD, 0x663ace58, catUncategorized, "vgf2p8affineqb cont'd", xx, xx, Mq, xx, xx, mrm|evex|reqp, x, END_LIST},
+    /* 269 */
+    {OP_CONTD, 0x663acf48, catUncategorized, "vgf2p8affineinvqb cont'd", xx, xx, We, xx, xx, mrm|evex|reqp, x, tevexwb[289][3]},
+    {OP_CONTD, 0x663acf58, catUncategorized, "vgf2p8affineinvqb cont'd", xx, xx, Mq, xx, xx, mrm|evex|reqp, x, END_LIST},
 };
 
 /* clang-format on */

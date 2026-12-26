@@ -51,6 +51,9 @@
 #include "../fcache.h"
 #include "proc.h"
 #include "instrument.h"
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 
 #if defined(DEBUG) || defined(INTERNAL)
 #    include "disassemble.h"
@@ -559,6 +562,14 @@ translate_walk_track_post_instr(dcontext_t *tdcontext, instr_t *inst,
             /* nothing to do */
         }
 #endif
+#ifdef X86_64
+        /* The rewriter replaces a rip-rel app instr inside its mangle region
+         * and restores its own temporaries.
+         */
+        else if (rewrite_is_expansion(tdcontext, inst)) {
+            /* nothing to do */
+        }
+#endif
         /* Single step mangling adds a nop. */
         else if (instr_is_nop(inst)) {
             /* nothing to do */
@@ -787,12 +798,19 @@ recreate_app_state_from_info(dcontext_t *tdcontext, const translation_info_t *in
     byte *cpc, *prev_cpc;
     cache_pc target_cache = mc->pc;
     uint i;
-    bool contig = true, ours = false, in_clean_call = false;
+    bool contig = true, ours = false, epilogue = false, in_clean_call = false;
     recreate_success_t res = (just_pc ? RECREATE_SUCCESS_PC : RECREATE_SUCCESS_STATE);
     instr_t instr;
     translate_walk_t walk;
     translate_walk_init(&walk, start_cache, end_cache, mc);
     instr_init(tdcontext, &instr);
+#ifdef X86_64
+    /* The rewriter restores borrowed registers by replaying the instructions
+     * before the fault, as recreate_app_state_from_ilist does.
+     */
+    instrlist_t walked;
+    instrlist_init(&walked);
+#endif
 
     ASSERT(info != NULL);
     ASSERT(end_cache >= start_cache);
@@ -823,6 +841,7 @@ recreate_app_state_from_info(dcontext_t *tdcontext, const translation_info_t *in
             answer = info->translation[i].app;
             contig = !TEST(TRANSLATE_IDENTICAL, info->translation[i].flags);
             ours = TEST(TRANSLATE_OUR_MANGLING, info->translation[i].flags);
+            epilogue = TEST(TRANSLATE_OUR_MANGLING_EPILOGUE, info->translation[i].flags);
             in_clean_call = TEST(TRANSLATE_CLEAN_CALL, info->translation[i].flags);
             i++;
         }
@@ -851,11 +870,22 @@ recreate_app_state_from_info(dcontext_t *tdcontext, const translation_info_t *in
                 "recreate_app -- failed to decode cache pc " PFX "\n", cpc);
             ASSERT_NOT_REACHED();
             instr_free(tdcontext, &instr);
+            IF_X86_64(instrlist_clear(tdcontext, &walked));
             return RECREATE_FAILURE;
         }
         instr_set_our_mangling(&instr, ours);
+        instr_set_our_mangling_epilogue(&instr, epilogue);
         /* Sets the translation so that spilled registers can be restored. */
         instr_set_translation(&instr, answer);
+#ifdef X86_64
+        if (!just_pc) {
+            /* instr_clone drops the mangling marks, which the rewriter reads. */
+            instr_t *copy = instr_clone(tdcontext, &instr);
+            instr_set_our_mangling(copy, ours);
+            instr_set_our_mangling_epilogue(copy, epilogue);
+            instrlist_append(&walked, copy);
+        }
+#endif
         translate_walk_track_pre_instr(tdcontext, &instr, &walk);
         translate_walk_track_post_instr(tdcontext, &instr, &walk);
         /* We directly set this field rather than inserting synthetic labels. */
@@ -917,8 +947,21 @@ recreate_app_state_from_info(dcontext_t *tdcontext, const translation_info_t *in
         }
     }
 
-    if (!just_pc)
+    if (!just_pc) {
         translate_walk_restore(tdcontext, &walk, &instr, answer);
+#ifdef X86_64
+        instr_t *fault = instr_create(tdcontext);
+        if (decode(tdcontext, target_cache, fault) != NULL) {
+            instr_set_translation(fault, answer);
+            instr_set_our_mangling(fault, ours);
+            instr_set_our_mangling_epilogue(fault, epilogue);
+            instrlist_append(&walked, fault);
+            rewrite_restore_fault_state(tdcontext, &walked, fault, walk.mc);
+        } else
+            instr_destroy(tdcontext, fault);
+#endif
+    }
+    IF_X86_64(instrlist_clear(tdcontext, &walked));
     answer = translate_restore_special_cases(tdcontext, answer);
     LOG(THREAD_GET, LOG_INTERP, 2, "recreate_app -- found ok pc " PFX "\n", answer);
     mc->pc = answer;
@@ -1122,8 +1165,10 @@ recreate_app_state_from_ilist(dcontext_t *tdcontext, instrlist_t *ilist, byte *s
                     }
                 }
             }
-            if (!just_pc)
+            if (!just_pc) {
                 translate_walk_restore(tdcontext, &walk, inst, answer);
+                IF_X86_64(rewrite_restore_fault_state(tdcontext, ilist, inst, walk.mc));
+            }
             answer = translate_restore_special_cases(tdcontext, answer);
             LOG(THREAD_GET, LOG_INTERP, 2, "recreate_app -- found ok pc " PFX "\n",
                 answer);
@@ -1714,7 +1759,7 @@ translation_info_free(dcontext_t *dcontext, translation_info_t *info)
 static inline void
 set_translation(dcontext_t *dcontext, translation_entry_t **entries, uint *num_entries,
                 uint entry, ushort cache_offs, app_pc app, bool identical,
-                bool our_mangling, bool in_clean_call)
+                bool our_mangling, bool epilogue, bool in_clean_call)
 {
     if (entry >= *num_entries) {
         /* alloc new arrays 2x as big */
@@ -1730,11 +1775,13 @@ set_translation(dcontext_t *dcontext, translation_entry_t **entries, uint *num_e
         (*entries)[entry].flags |= TRANSLATE_IDENTICAL;
     if (our_mangling)
         (*entries)[entry].flags |= TRANSLATE_OUR_MANGLING;
+    if (epilogue)
+        (*entries)[entry].flags |= TRANSLATE_OUR_MANGLING_EPILOGUE;
     if (in_clean_call)
         (*entries)[entry].flags |= TRANSLATE_CLEAN_CALL;
-    LOG(THREAD, LOG_FRAGMENT, 4, "\tset_translation: %d +%5d => " PFX " %s%s%s\n", entry,
+    LOG(THREAD, LOG_FRAGMENT, 4, "\tset_translation: %d +%5d => " PFX " %s%s%s%s\n", entry,
         cache_offs, app, identical ? "identical" : "contiguous",
-        our_mangling ? " ours" : "", in_clean_call ? " call" : "");
+        our_mangling ? " ours" : "", epilogue ? " epilogue" : "", in_clean_call ? " call" : "");
 }
 
 void
@@ -1745,13 +1792,16 @@ translation_info_print(const translation_info_t *info, cache_pc start, file_t fi
     ASSERT(file != INVALID_FILE);
     print_file(file, "translation info " PFX "\n", info);
     for (i = 0; i < info->num_entries; i++) {
-        print_file(file, "\t%d +%5d == " PFX " => " PFX " %s%s%s\n", i,
+        print_file(file, "\t%d +%5d == " PFX " => " PFX " %s%s%s%s\n", i,
                    info->translation[i].cache_offs,
                    start + info->translation[i].cache_offs, info->translation[i].app,
                    TEST(TRANSLATE_IDENTICAL, info->translation[i].flags) ? "identical"
                                                                          : "contiguous",
                    TEST(TRANSLATE_OUR_MANGLING, info->translation[i].flags) ? " ours"
                                                                             : "",
+                   TEST(TRANSLATE_OUR_MANGLING_EPILOGUE, info->translation[i].flags)
+                       ? " epilogue"
+                       : "",
                    TEST(TRANSLATE_CLEAN_CALL, info->translation[i].flags) ? " call" : "");
     }
 }
@@ -1816,7 +1866,8 @@ record_translation_info(dcontext_t *dcontext, fragment_t *f, instrlist_t *existi
     if (fragment_prefix_size(f->flags) > 0) {
         ASSERT(f->start_pc < cpc);
         set_translation(dcontext, &entries, &num_entries, i, 0, f->tag,
-                        true /*identical*/, true /*our mangling*/, false /*!call*/);
+                        true /*identical*/, true /*our mangling*/, false /*!epilogue*/,
+                        false /*!call*/);
         last_translation = f->tag;
         last_contig = false;
         i++;
@@ -1867,7 +1918,8 @@ record_translation_info(dcontext_t *dcontext, fragment_t *f, instrlist_t *existi
                 } else {
                     set_translation(dcontext, &entries, &num_entries, i,
                                     (ushort)(cpc - f->start_pc), app, true /*identical*/,
-                                    instr_is_our_mangling(inst), in_clean_call);
+                                    instr_is_our_mangling(inst),
+                                    instr_is_our_mangling_epilogue(inst), in_clean_call);
                     i++;
                 }
                 last_contig = false;
@@ -1878,7 +1930,8 @@ record_translation_info(dcontext_t *dcontext, fragment_t *f, instrlist_t *existi
                  */
                 set_translation(dcontext, &entries, &num_entries, i,
                                 (ushort)(cpc - f->start_pc), app, false /*contig*/,
-                                instr_is_our_mangling(inst), in_clean_call);
+                                instr_is_our_mangling(inst),
+                                instr_is_our_mangling_epilogue(inst), in_clean_call);
                 last_contig = true;
                 i++;
             } /* else, contig continues */
@@ -1901,7 +1954,8 @@ record_translation_info(dcontext_t *dcontext, fragment_t *f, instrlist_t *existi
                     /* probably a follow-ubr, so create a new contig entry */
                     set_translation(dcontext, &entries, &num_entries, i,
                                     (ushort)(cpc - f->start_pc), app, false /*contig*/,
-                                    instr_is_our_mangling(inst), in_clean_call);
+                                    instr_is_our_mangling(inst),
+                                    instr_is_our_mangling_epilogue(inst), in_clean_call);
                     last_contig = true;
                     i++;
                 }
@@ -1913,13 +1967,16 @@ record_translation_info(dcontext_t *dcontext, fragment_t *f, instrlist_t *existi
         if (i > 0 && i == prev_i &&
             (!BOOLS_MATCH(instr_is_our_mangling(inst),
                           TEST(TRANSLATE_OUR_MANGLING, entries[i - 1].flags)) ||
+             !BOOLS_MATCH(instr_is_our_mangling_epilogue(inst),
+                          TEST(TRANSLATE_OUR_MANGLING_EPILOGUE, entries[i - 1].flags)) ||
              !BOOLS_MATCH(in_clean_call,
                           TEST(TRANSLATE_CLEAN_CALL, entries[i - 1].flags)))) {
             /* our manglings are usually identical */
             bool identical = instr_is_our_mangling(inst);
             set_translation(dcontext, &entries, &num_entries, i,
                             (ushort)(cpc - f->start_pc), app, identical,
-                            instr_is_our_mangling(inst), in_clean_call);
+                            instr_is_our_mangling(inst),
+                                    instr_is_our_mangling_epilogue(inst), in_clean_call);
             last_contig = !identical;
             i++;
         }

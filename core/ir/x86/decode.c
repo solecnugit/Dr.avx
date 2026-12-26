@@ -697,6 +697,8 @@ read_vex(byte *pc, decode_info_t *di, byte instr_byte,
         return pc;
     }
 
+    if (info->code != PREFIX_XOP)
+        di->prefixes |= info->code;
     /* read 2nd vex byte */
     instr_byte = *pc;
     pc++;
@@ -891,6 +893,9 @@ read_evex(byte *pc, decode_info_t *di, byte instr_byte,
         di->prefixes |= PREFIX_EVEX_VV;
 
     di->evex_aaa = prefix_byte & 0x07;
+    /* Signal-time full decoding must identify the same EVEX instructions
+     * as decode_cti or block recreation skips their rewrites. */
+    di->prefixes |= PREFIX_EVEX;
     di->evex_encoded = true;
     return pc;
 }

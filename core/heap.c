@@ -41,6 +41,10 @@
 
 #include "globals.h"
 #include <limits.h>
+#if defined(LINUX) && defined(X86_64)
+#    include <sys/mman.h>
+#    include "unix/include/syscall.h"
+#endif
 
 #include "fragment.h" /* for struct sizes */
 #include "link.h"     /* for struct sizes */
@@ -326,6 +330,9 @@ get_special_heap_header_size(void);
 #endif
 
 vm_area_vector_t *landing_pad_areas; /* PR 250294 */
+#ifdef UNIX
+bool exiting_on_sigstack;
+#endif
 #ifdef WINDOWS
 /* i#939: we steal space from ntdll's +rx segment */
 static app_pc lpad_temp_writable_start;
@@ -448,6 +455,18 @@ DECLARE_CXTSWPROT_VAR(static mutex_t request_region_be_heap_reachable_lock,
 static byte *must_reach_region_start = (byte *)POINTER_MAX;
 static byte *must_reach_region_end = (byte *)PTR_UINT_0; /* closed */
 
+/* Reachable memory reserved beyond vmcode, so code can lie anywhere in vmcode
+ * joined with [beyond_vmcode_start, beyond_vmcode_end).
+ */
+static byte *volatile beyond_vmcode_start = (byte *)POINTER_MAX;
+static byte *volatile beyond_vmcode_end = (byte *)PTR_UINT_0;
+/* A rip-relative target that the code can reach today, but not every address
+ * of the allowable region, is accepted on the promise that code never moves
+ * out of reach: a reachable reservation beyond vmcode must fit this window.
+ */
+static byte *volatile reach_promise_start = (byte *)PTR_UINT_0;
+static byte *volatile reach_promise_end = (byte *)POINTER_MAX;
+
 static void
 reset_heap_reachable_bounds(void)
 {
@@ -455,6 +474,27 @@ reset_heap_reachable_bounds(void)
     heap_allowable_region_end = (byte *)POINTER_MAX;
     must_reach_region_start = (byte *)POINTER_MAX;
     must_reach_region_end = (byte *)PTR_UINT_0; /* closed */
+    beyond_vmcode_start = (byte *)POINTER_MAX;
+    beyond_vmcode_end = (byte *)PTR_UINT_0;
+    reach_promise_start = (byte *)PTR_UINT_0;
+    reach_promise_end = (byte *)POINTER_MAX;
+}
+
+/* Locked updates, so each is a full barrier on x86. */
+static void
+atomic_raise_ptr(byte *volatile *var, byte *value)
+{
+    byte *cur;
+    while ((cur = *var) < value && !atomic_compare_exchange_ptr(var, cur, value))
+        ;
+}
+
+static void
+atomic_lower_ptr(byte *volatile *var, byte *value)
+{
+    byte *cur;
+    while ((cur = *var) > value && !atomic_compare_exchange_ptr(var, cur, value))
+        ;
 }
 
 /* Request that the supplied region be 32bit offset reachable from the DR heap.  Should
@@ -1305,21 +1345,47 @@ vmcode_unreachable_pc(void)
 #endif
 }
 
+#ifdef X64
+/* Whether code anywhere it can lie now reaches tgt. */
+static bool
+code_reaches(byte *tgt)
+{
+    byte *start = MIN(vmcode_get_start(), beyond_vmcode_start);
+    byte *end = MAX(vmcode_get_end(), beyond_vmcode_end);
+    return REL32_REACHABLE(start, tgt) && REL32_REACHABLE(end, tgt);
+}
+#endif
+
 bool
 rel32_reachable_from_vmcode(byte *tgt)
 {
 #ifdef X64
     /* To handle beyond-vmm-reservation allocs, we must compare to the allowable
-     * heap range and not just the vmcode range (i#1479).
+     * heap range and not just the vmcode range (i#1479). Both of its ends must
+     * reach: a target below the regions DR must reach may be out of reach of
+     * the top of the range, where a reservation beyond vmcode prefers to go.
      */
-    ptr_int_t new_offs = (tgt > heap_allowable_region_start)
-        ? (tgt - heap_allowable_region_start)
-        : (heap_allowable_region_end - tgt);
     ASSERT(vmcode_get_start() >= heap_allowable_region_start ||
            !DYNAMO_OPTION(vm_reserve));
     ASSERT(vmcode_get_end() <= heap_allowable_region_end + 1 /*closed*/ ||
            !DYNAMO_OPTION(vm_reserve));
-    return REL32_REACHABLE_OFFS(new_offs);
+    if (REL32_REACHABLE(heap_allowable_region_start, tgt) &&
+        REL32_REACHABLE(heap_allowable_region_end, tgt))
+        return true;
+    /* The range spans nearly 4G, so few targets reach all of it, and every
+     * rip-relative access to a library's data would cost a spill and an
+     * absolute address. Accept a target the code reaches today, on the
+     * promise that later reservations stay within its reach.
+     */
+    if (!DYNAMO_OPTION(vm_reserve) || vmcode_get_start() == NULL || !code_reaches(tgt))
+        return false;
+    ptr_uint_t t = (ptr_uint_t)tgt, reach = (ptr_uint_t)INT_MAX - PAGE_SIZE;
+    atomic_raise_ptr(&reach_promise_start, (byte *)(t > reach ? t - reach : 0));
+    atomic_lower_ptr(&reach_promise_end, (byte *)(t + reach));
+    /* A reservation beyond vmcode either sees the narrowed promise or, once
+     * past this barrier, the wider code span it added.
+     */
+    return code_reaches(tgt);
 #else
     return true;
 #endif
@@ -1555,6 +1621,35 @@ schedule_low_on_memory_event_trigger()
     ATOMIC_1BYTE_WRITE(&low_on_memory_pending, value, false);
 }
 
+#ifdef X64
+/* Reserves reachable memory outside vmcode, within the allowable region and
+ * the reach promise.
+ */
+static vm_addr_t
+reserve_reachable_beyond_vmm(size_t size, heap_error_code_t *error_code, bool executable)
+{
+    while (true) {
+        byte *start = MAX(heap_allowable_region_start, reach_promise_start);
+        byte *end = MIN(heap_allowable_region_end, reach_promise_end);
+        vm_addr_t p = os_heap_reserve_in_region((void *)ALIGN_FORWARD(start, PAGE_SIZE),
+                                                (void *)ALIGN_BACKWARD(end, PAGE_SIZE),
+                                                size, error_code, executable);
+        if (p == NULL)
+            return NULL;
+        atomic_lower_ptr(&beyond_vmcode_start, p);
+        atomic_raise_ptr(&beyond_vmcode_end, p + size);
+        /* A target accepted meanwhile may have narrowed the promise. */
+        if (p >= reach_promise_start && p + size <= reach_promise_end) {
+            /* ensure future heap allocations are reachable from this allocation */
+            request_region_be_heap_reachable(p, size);
+            return p;
+        }
+        heap_error_code_t free_error;
+        os_heap_free(p, size, &free_error);
+    }
+}
+#endif
+
 /* Reserve virtual address space without committing swap space for it */
 static vm_addr_t
 vmm_heap_reserve(size_t size, heap_error_code_t *error_code, bool executable,
@@ -1589,13 +1684,7 @@ vmm_heap_reserve(size_t size, heap_error_code_t *error_code, bool executable,
             if (TEST(VMM_REACHABLE, which) || REACHABLE_HEAP()) {
                 /* PR 215395, make sure allocation satisfies heap reachability
                  * contraints */
-                p = os_heap_reserve_in_region(
-                    (void *)ALIGN_FORWARD(heap_allowable_region_start, PAGE_SIZE),
-                    (void *)ALIGN_BACKWARD(heap_allowable_region_end, PAGE_SIZE), size,
-                    error_code, executable);
-                /* ensure future heap allocations are reachable from this allocation */
-                if (p != NULL)
-                    request_region_be_heap_reachable(p, size);
+                p = reserve_reachable_beyond_vmm(size, error_code, executable);
             } else
                 p = os_heap_reserve(NULL, size, error_code, executable);
 #else
@@ -1674,13 +1763,19 @@ vmm_heap_reserve(size_t size, heap_error_code_t *error_code, bool executable,
 #ifdef X64
     if (TEST(VMM_REACHABLE, which) || REACHABLE_HEAP()) {
         /* PR 215395, make sure allocation satisfies heap reachability contraints */
-        p = os_heap_reserve_in_region(
-            (void *)ALIGN_FORWARD(heap_allowable_region_start, PAGE_SIZE),
-            (void *)ALIGN_BACKWARD(heap_allowable_region_end, PAGE_SIZE), size,
-            error_code, executable);
-        /* ensure future heap allocations are reachable from this allocation */
-        if (p != NULL)
-            request_region_be_heap_reachable(p, size);
+        p = reserve_reachable_beyond_vmm(size, error_code, executable);
+        if (p == NULL &&
+            (reach_promise_start > heap_allowable_region_start ||
+             reach_promise_end < heap_allowable_region_end)) {
+            /* A fragment mangled before this reservation may be emitted into it,
+             * so memory out of reach of an accepted target is no fallback.
+             */
+            REPORT_FATAL_ERROR_AND_EXIT(OUT_OF_VMM_CANNOT_USE_OS, 3, get_application_name(),
+                                        get_application_pid(),
+                                        "No reachable memory left within reach of rip-relative "
+                                        "targets: try a larger -vm_size.");
+            ASSERT_NOT_REACHED();
+        }
     } else
         p = os_heap_reserve(NULL, size, error_code, executable);
 #else
@@ -1939,21 +2034,23 @@ vmh_exit(vm_heap_t *vmh, bool contains_stacks)
      * stack, global_do_syscall.
      */
     DOCHECK(1, {
+        uint guard = has_guard_pages(VMM_STACK | VMM_PER_THREAD)
+            ? (2 * PAGE_SIZE)
+            : (DYNAMO_OPTION(stack_guard_pages) ? PAGE_SIZE : 0);
+        uint block = DYNAMO_OPTION(vmm_block_size);
         uint perstack =
-            (uint)(ALIGN_FORWARD_UINT(
-                       DYNAMO_OPTION(stack_size) +
-                           (has_guard_pages(VMM_STACK | VMM_PER_THREAD)
-                                ? (2 * PAGE_SIZE)
-                                : (DYNAMO_OPTION(stack_guard_pages) ? PAGE_SIZE : 0)),
-                       DYNAMO_OPTION(vmm_block_size)) /
-                   DYNAMO_OPTION(vmm_block_size));
+            (uint)(ALIGN_FORWARD_UINT(DYNAMO_OPTION(stack_size) + guard, block) / block);
+        uint curstack = perstack;
+        /* The exiting thread may run on its signal stack, which stays mapped. */
+        IF_UNIX(if (exiting_on_sigstack) curstack = (uint)(ALIGN_FORWARD_UINT(
+                    DYNAMO_OPTION(signal_stack_size) + guard, block) / block);)
         uint unfreed_blocks;
         if (!contains_stacks || standalone_library)
             unfreed_blocks = 0;
         else {
             unfreed_blocks = perstack * 1 /* d_r_initstack */ +
                 /* current stack */
-                perstack * ((doing_detach IF_APP_EXPORTS(|| dr_api_exit)) ? 0 : 1);
+                curstack * ((doing_detach IF_APP_EXPORTS(|| dr_api_exit)) ? 0 : 1);
         }
         /* Our bitmap does not get freed. */
         size_t blocks_sz_bytes =
@@ -2967,6 +3064,53 @@ heap_mmap_reserve(size_t reserve_size, size_t commit_size, uint prot, which_vmm_
 {
     return heap_mmap_ex(reserve_size, commit_size, prot, true, which);
 }
+
+#if defined(LINUX) && defined(X86_64)
+/* Try a single aligned trace unit inside the reachable reservation. The guards
+ * are ordinary pages outside the advised region. No over-allocation or special
+ * free path: heap_munmap sees exactly the same layout as heap_mmap_reserve.
+ */
+byte *
+heap_try_map_trace_page(void)
+{
+    const which_vmm_t which = VMM_CACHE | VMM_REACHABLE;
+    const uint prot = MEMPROT_EXEC | MEMPROT_READ | MEMPROT_WRITE;
+    const size_t size = TRACE_HUGE_PAGE_SIZE;
+    const size_t total = size + 2 * PAGE_SIZE;
+    vm_heap_t *vmh = vmheap_for_which(which);
+    heap_error_code_t error;
+    if (!DYNAMO_OPTION(vm_reserve) || vmh->start_addr == NULL || !has_guard_pages(which) ||
+        DYNAMO_OPTION(vmm_block_size) != PAGE_SIZE || DYNAMO_OPTION(satisfy_w_xor_x) ||
+        INTERNAL_OPTION(vm_use_last) || at_reset_at_vmm_limit(vmh))
+        return NULL;
+
+    dynamo_vm_areas_lock();
+    byte *start = (byte *)ALIGN_FORWARD(vmh->start_addr + PAGE_SIZE, size);
+    for (; start + size + PAGE_SIZE <= vmh->end_addr; start += size) {
+        byte *base = vmm_heap_reserve_blocks(vmh, total, start - PAGE_SIZE, which);
+        if (base == NULL)
+            continue;
+        /* Unix decommit does not reset permissions on recycled blocks. */
+        if (!os_heap_commit(base, total, MEMPROT_NONE, &error) ||
+            dynamorio_syscall(SYS_madvise, 3, start, size, MADV_HUGEPAGE) != 0 ||
+            !vmm_heap_commit(start, size, prot, &error, which)) {
+            vmm_heap_free_blocks(vmh, base, total, which);
+            break;
+        }
+        account_for_memory(base, total, prot, true, false _IF_DEBUG("trace page"));
+        dynamo_vm_areas_unlock();
+        STATS_ADD_PEAK(reserved_memory_capacity, total);
+        STATS_ADD_PEAK(guard_pages, 2);
+        STATS_ADD_PEAK(mmap_capacity, size);
+#    ifdef DEBUG_MEMORY
+        memset(start, HEAP_ALLOCATED_BYTE, size);
+#    endif
+        return start;
+    }
+    dynamo_vm_areas_unlock();
+    return NULL;
+}
+#endif
 
 /* It is up to the caller to ensure commit_size is a page size multiple,
  * and that it does not extend beyond the initial reservation.

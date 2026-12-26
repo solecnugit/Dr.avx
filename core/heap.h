@@ -95,6 +95,10 @@ typedef enum {
 typedef byte *heap_pc;
 #define HEAP_ALIGNMENT sizeof(heap_pc *)
 extern vm_area_vector_t *landing_pad_areas;
+#ifdef UNIX
+/* Process exit runs on the signal stack, which it leaves mapped instead of the dstack. */
+extern bool exiting_on_sigstack;
+#endif
 
 #ifdef X64
 /* Request that the supplied region be 32bit offset reachable from the DR heap.  Should
@@ -217,6 +221,12 @@ void
 heap_munmap(void *p, size_t size, which_vmm_t which);
 void *
 heap_mmap_reserve(size_t reserve_size, size_t commit_size, uint prot, which_vmm_t which);
+
+#if defined(LINUX) && defined(X86_64)
+#    define TRACE_HUGE_PAGE_SIZE (2 * 1024 * 1024)
+byte *
+heap_try_map_trace_page(void);
+#endif
 
 void *
 heap_mmap_ex(size_t reserve_size, size_t commit_size, uint prot, bool guarded,

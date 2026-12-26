@@ -404,6 +404,14 @@ extern app_pc vsyscall_sysenter_displaced_pc;
 
 bool
 was_thread_create_syscall(dcontext_t *dcontext);
+
+#ifdef LINUX
+bool
+os_syscall_is_vfork(dcontext_t *dcontext);
+/* Frees what DR kept for vfork children that called execve. */
+void
+cleanup_after_vfork_execve(dcontext_t *dcontext);
+#endif
 bool
 is_sigreturn_syscall(dcontext_t *dcontext);
 bool

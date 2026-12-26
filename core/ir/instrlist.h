@@ -49,6 +49,9 @@ struct _instrlist_t {
     int flags;
     bool has_avx512; /* indicate if the bb has avx512 instructions */
     bool need_spill_simd; /* indicate if the bb need to spill simd regs */
+    /* dravx: built for a thread whose ZMM upper state may be nonzero, so it
+     * gets VEX upper-zero marks even while the marks are off. */
+    bool zmm_marked;
     app_pc translation_target;
     /* i#620: provide API for setting fall-throught/return target in bb */
     /* XXX: can this be unioned with traslation_target for saving space?

@@ -61,7 +61,9 @@
  */
 #    define PREFIX_SEG_FS 0x20
 #    define PREFIX_SEG_GS 0x40
-/* Prefix used for AVX-512 */
+/* The rewriter distinguishes app VEX writes from legacy SSE writes. */
+#    define PREFIX_VEX_2B 0x000010000
+#    define PREFIX_VEX_3B 0x000020000
 #    define PREFIX_EVEX 0x000100000
 #endif
 

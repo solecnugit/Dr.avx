@@ -476,12 +476,11 @@ module_add_segment_data(DR_PARAM_OUT os_module_data_t *out_data,
     LOG(GLOBAL, LOG_INTERP | LOG_VMAREAS, 3, "%s: #=%d " PFX "-" PFX " 0x%x\n",
         __FUNCTION__, out_data->num_segments, segment_start, segment_start + segment_size,
         segment_prot);
-    if (out_data->alignment == 0) {
-        out_data->alignment = alignment;
-    } else {
-        /* We expect all segments to have the same alignment for ELF. */
-        IF_LINUX(ASSERT_CURIOSITY(out_data->alignment == alignment));
-    }
+    /* ELF defines alignment per segment. BOLT can add a huge-page-aligned
+     * code segment to an image whose other segments use ordinary pages.
+     */
+    IF_LINUX(ASSERT_CURIOSITY(IS_POWER_OF_2(alignment)));
+    out_data->alignment = MAX(out_data->alignment, alignment);
     /* Add segments to the module vector (i#160/PR 562667).
      * For !HAVE_MEMINFO we should combine w/ the segment
      * walk done in dl_iterate_get_areas_cb().

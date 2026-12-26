@@ -1260,7 +1260,8 @@ intercept_fip_save(byte *pc, byte byte0, byte byte1)
         opc_ext = (byte2 >> 3) & 0x7;
         return opc_ext == 0 || /* 0f ae /0 == OP_fxsave */
             opc_ext == 4 ||    /* 0f ae /4 == OP_xsave */
-            opc_ext == 6;      /* 0f ae /6 == OP_xsaveopt */
+            /* 0f ae /5 == OP_xrstor: dravx restores the AVX-512 components. */
+            IF_X64((opc_ext == 5 && (byte2 >> 6) != 3) ||) opc_ext == 6; /* 0f ae /6 == OP_xsaveopt */
     }
     if (byte0 == 0x0f && byte1 == 0xc7) {
         int opc_ext;

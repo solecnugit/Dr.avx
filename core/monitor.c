@@ -99,6 +99,9 @@ DECLARE_CXTSWPROT_VAR(mutex_t trace_building_lock, INIT_LOCK_FREE(trace_building
  */
 #define TH_COUNTER_CREATED_TRACE_VALUE() (INTERNAL_OPTION(trace_threshold) + 1U)
 
+/* A trace head whose recordings were aborted this many times stops being one. */
+#define TH_MAX_ABORTED_RECORDINGS 8
+
 static void
 delete_private_copy(dcontext_t *dcontext)
 {
@@ -253,8 +256,11 @@ mangle_trace_at_end(void)
     /* There's no reason to keep an unmangled list and mangle at the end
      * unless there's a client bb or trace hook, for a for-cache trace
      * or a recreate-state trace.
+     * Without a hook a trace is copied from its blocks' cache code, which has no
+     * per-instruction translations, so storing translations needs the rebuild too.
      */
-    return (dr_bb_hook_exists() || dr_trace_hook_exists());
+    return (dr_bb_hook_exists() || dr_trace_hook_exists() ||
+            INTERNAL_OPTION(store_translations));
 }
 
 /* Initialization */
@@ -381,6 +387,8 @@ thcounter_add(dcontext_t *dcontext, app_pc tag)
                           sizeof(trace_head_counter_t) HEAPACCT(ACCT_THCOUNTER));
         e->tag = tag;
         e->counter = 0;
+        e->aborts = 0;
+        e->skip = 0;
         generic_hash_add(dcontext, md->thead_table, (ptr_uint_t)tag, e);
     }
     return e;
@@ -1132,6 +1140,29 @@ trace_flags_from_trace_head_flags(uint head_flags)
     return trace_flags;
 }
 
+/* The size emit_fragment will give a trace: its body, inline exit stubs,
+ * prefix, and jmp padding.
+ */
+static uint
+remangled_trace_size(dcontext_t *dcontext, instrlist_t *trace, uint flags)
+{
+    uint size = fragment_prefix_size(flags);
+    instr_t *in;
+    for (in = instrlist_first(trace); in != NULL; in = instr_get_next(in)) {
+        if (instr_ok_to_emit(in))
+            size += instr_length(dcontext, in);
+        if (instr_is_exit_cti(in)) {
+            cache_pc target = instr_get_branch_target_pc(in);
+            size += is_indirect_branch_lookup_routine(dcontext, target)
+                ? exit_stub_size(dcontext, target, flags)
+                : local_exit_stub_size(dcontext, target, flags);
+            if (PAD_FRAGMENT_JMPS(flags))
+                size += 2 * MAX_PAD_SIZE;
+        }
+    }
+    return size;
+}
+
 /* Be careful with the case where the current fragment f to be executed
  * has the same tag as the one we're emitting as a trace.
  */
@@ -1196,6 +1227,7 @@ end_and_emit_trace(dcontext_t *dcontext, fragment_t *cur_f)
         instrlist_init(&md->unmangled_ilist);
     }
 
+    IF_X86_64(md->emitted_size += fixup_direct_call_trace_exit(dcontext, trace));
     if (INTERNAL_OPTION(cbr_single_stub) &&
         final_exit_shares_prev_stub(dcontext, trace, md->trace_flags)) {
         /* while building, we re-add shared stub since not sure if
@@ -1266,6 +1298,25 @@ end_and_emit_trace(dcontext_t *dcontext, fragment_t *cur_f)
                 }
             }
         }
+    }
+
+    /* A trace mangled again from its blocks' app code can come out larger than
+     * the estimate from their cache copies: the AVX-512 rewrite then sees the
+     * blocks as one and can, for example, group ZMM upper resolutions across
+     * them. Give up on a trace that no longer fits rather than stop the app.
+     */
+    if (md->pass_to_client &&
+        remangled_trace_size(dcontext, trace, md->trace_flags) > MAX_FRAGMENT_SIZE) {
+        /* The same blocks would come out the same size again, so stop making
+         * this a trace head on its next visit instead of backing off.
+         */
+        trace_head_counter_t *ctr = thcounter_lookup(dcontext, tag);
+        LOG(THREAD, LOG_MONITOR, 2, "Aborting trace " PFX ": too large after mangling\n", tag);
+        if (ctr != NULL)
+            ctr->aborts = TH_MAX_ABORTED_RECORDINGS;
+        trace_abort(dcontext);
+        trace_f = NULL;
+        goto end_and_emit_trace_return;
     }
 
     DOLOG(2, LOG_MONITOR, {
@@ -2123,7 +2174,35 @@ monitor_cache_enter(dcontext_t *dcontext, fragment_t *f)
         STATS_INC(th_counter_reset);
     }
 
-    ctr->counter++;
+    if (ctr->aborts >= TH_MAX_ABORTED_RECORDINGS && !TEST(FRAG_COARSE_GRAIN, f->flags)) {
+        /* Recordings from this head keep getting aborted, as when signals arrive
+         * faster than a trace can be recorded.  A trace head exits to dispatch on
+         * every visit, so stop making it one and let it link like any other bb.
+         */
+        SHARED_FLAGS_RECURSIVE_LOCK(f->flags, acquire, change_linking_lock);
+        /* The counters are per thread and f may be shared: another thread
+         * whose recordings also kept aborting may have relinked f already. A
+         * trace head can be marked as linked with its incoming links still
+         * unlinked (see incoming_remove_fragment), so unlink before linking.
+         * While another thread records a shared trace from f, f stays a head
+         * until that recording ends, and this thread tries again next visit. */
+        if (TEST(FRAG_IS_TRACE_HEAD, f->flags) && !TEST(FRAG_TRACE_BUILDING, f->flags)) {
+            if (TEST(FRAG_LINKED_INCOMING, f->flags))
+                unlink_fragment_incoming(dcontext, f);
+            f->flags &= ~FRAG_IS_TRACE_HEAD;
+            f->flags |= FRAG_CANNOT_BE_TRACE;
+            link_fragment_incoming(dcontext, f, false /*not new*/);
+        }
+        SHARED_FLAGS_RECURSIVE_LOCK(f->flags, release, change_linking_lock);
+        SELF_PROTECT_CACHE(dcontext, NULL, READONLY);
+        dcontext->whereami = DR_WHERE_DISPATCH;
+        return f;
+    }
+
+    if (ctr->skip > 0)
+        ctr->skip--; /* backing off after aborted recordings */
+    else
+        ctr->counter++;
     /* Should never be > here (assert is down below) but we check just in case */
     if (ctr->counter >= INTERNAL_OPTION(trace_threshold)) {
         /* if cannot delete fragment, do not start trace -- wait until
@@ -2149,6 +2228,12 @@ monitor_cache_enter(dcontext_t *dcontext, fragment_t *f)
                         "(tag " PFX ")\n",
                         f->id, f->tag);
                     STATS_INC(num_trace_building_race);
+                } else if (!TEST(FRAG_IS_TRACE_HEAD, f->flags)) {
+                    /* Another thread whose recordings from f kept aborting
+                     * stopped making f a trace head after this one looked. */
+                    LOG(THREAD, LOG_MONITOR, 3,
+                        "Not going to start trace with demoted F%d (tag " PFX ")\n",
+                        f->id, f->tag);
                 } else {
                     LOG(THREAD, LOG_MONITOR, 3,
                         "Going to start trace with F%d (tag " PFX ")\n", f->id, f->tag);
@@ -2331,6 +2416,21 @@ trace_abort(dcontext_t *dcontext)
     if (md->trace_vmlist != NULL) {
         vm_area_destroy_list(dcontext, md->trace_vmlist);
         md->trace_vmlist = NULL;
+    }
+    if (md->trace_tag != NULL) {
+        /* Back off exponentially before recording from this head again: a head
+         * whose recordings keep getting aborted, as by frequent signals, would
+         * otherwise retry every trace_threshold visits and spend its time
+         * recording instead of running.
+         */
+        trace_head_counter_t *ctr = thcounter_lookup(dcontext, md->trace_tag);
+        if (ctr != NULL) {
+            uint64 skip;
+            if (ctr->aborts < TH_MAX_ABORTED_RECORDINGS)
+                ctr->aborts++;
+            skip = (uint64)INTERNAL_OPTION(trace_threshold) * ((1U << ctr->aborts) - 1);
+            ctr->skip = (ushort)MIN(skip, USHRT_MAX);
+        }
     }
     STATS_INC(num_aborted_traces);
     STATS_ADD(num_bbs_in_all_aborted_traces, md->num_blks);

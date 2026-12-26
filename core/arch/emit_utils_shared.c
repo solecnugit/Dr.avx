@@ -3182,7 +3182,7 @@ append_ibl_found(dcontext_t *dcontext, instrlist_t *ilist, ibl_code_t *ibl_code,
     }
 #endif /* INTERNAL */
 
-    if (restore_eflags) {
+    if (restore_eflags && !INTERNAL_OPTION(unsafe_ignore_eflags_ibl)) {
         insert_restore_eflags(dcontext, ilist, NULL, 0, IBL_EFLAGS_IN_TLS(),
                               absolute _IF_X86_64(x86_to_x64_ibl_opt));
     }

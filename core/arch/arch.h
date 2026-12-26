@@ -666,6 +666,10 @@ bool
 insert_reachable_cti(dcontext_t *dcontext, instrlist_t *ilist, instr_t *where,
                      byte *encode_pc, byte *target, bool jmp, bool returns, bool precise,
                      reg_id_t scratch, instr_t **inlined_tgt_instr);
+#ifdef X86
+bool
+reachable_cti_is_direct(byte *encode_pc, byte *target, bool precise);
+#endif
 void
 insert_get_mcontext_base(dcontext_t *dcontext, instrlist_t *ilist, instr_t *where,
                          reg_id_t reg);

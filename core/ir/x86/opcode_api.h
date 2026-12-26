@@ -1621,6 +1621,41 @@ enum {
     /* 1438 */ OP_xsaves64,
     /* 1439 */ OP_xrstors32,
     /* 1440 */ OP_xrstors64,
+
+    /* AVX512 VBMI */
+    /* 1441 */ OP_vpmultishiftqb, /**< IA-32/AMD64 vpmultishiftqb opcode. */
+
+    /* AVX512 VBMI2 */
+    /* 1442 */ OP_vpcompressb, /**< IA-32/AMD64 vpcompressb opcode. */
+    /* 1443 */ OP_vpcompressw, /**< IA-32/AMD64 vpcompressw opcode. */
+    /* 1444 */ OP_vpexpandb,   /**< IA-32/AMD64 vpexpandb opcode. */
+    /* 1445 */ OP_vpexpandw,   /**< IA-32/AMD64 vpexpandw opcode. */
+    /* 1446 */ OP_vpshldw,     /**< IA-32/AMD64 vpshldw opcode. */
+    /* 1447 */ OP_vpshldd,     /**< IA-32/AMD64 vpshldd opcode. */
+    /* 1448 */ OP_vpshldq,     /**< IA-32/AMD64 vpshldq opcode. */
+    /* 1449 */ OP_vpshrdw,     /**< IA-32/AMD64 vpshrdw opcode. */
+    /* 1450 */ OP_vpshrdd,     /**< IA-32/AMD64 vpshrdd opcode. */
+    /* 1451 */ OP_vpshrdq,     /**< IA-32/AMD64 vpshrdq opcode. */
+    /* 1452 */ OP_vpshldvw,    /**< IA-32/AMD64 vpshldvw opcode. */
+    /* 1453 */ OP_vpshldvd,    /**< IA-32/AMD64 vpshldvd opcode. */
+    /* 1454 */ OP_vpshldvq,    /**< IA-32/AMD64 vpshldvq opcode. */
+    /* 1455 */ OP_vpshrdvw,    /**< IA-32/AMD64 vpshrdvw opcode. */
+    /* 1456 */ OP_vpshrdvd,    /**< IA-32/AMD64 vpshrdvd opcode. */
+    /* 1457 */ OP_vpshrdvq,    /**< IA-32/AMD64 vpshrdvq opcode. */
+    /* AVX512 BITALG */
+    /* 1458 */ OP_vpopcntb,      /**< IA-32/AMD64 vpopcntb opcode. */
+    /* 1459 */ OP_vpopcntw,      /**< IA-32/AMD64 vpopcntw opcode. */
+    /* 1460 */ OP_vpshufbitqmb,  /**< IA-32/AMD64 vpshufbitqmb opcode. */
+
+    /* GFNI, EVEX-encoded */
+    /* 1461 */ OP_vgf2p8affineqb,    /**< IA-32/AMD64 vgf2p8affineqb opcode. */
+    /* 1462 */ OP_vgf2p8affineinvqb, /**< IA-32/AMD64 vgf2p8affineinvqb opcode. */
+    /* 1463 */ OP_vgf2p8mulb,        /**< IA-32/AMD64 vgf2p8mulb opcode. */
+
+    /* GFNI, legacy SSE-encoded */
+    /* 1464 */ OP_gf2p8affineqb,    /**< IA-32/AMD64 gf2p8affineqb opcode. */
+    /* 1465 */ OP_gf2p8affineinvqb, /**< IA-32/AMD64 gf2p8affineinvqb opcode. */
+    /* 1466 */ OP_gf2p8mulb,        /**< IA-32/AMD64 gf2p8mulb opcode. */
     OP_AFTER_LAST,
     OP_FIRST = OP_add,           /**< First real opcode. */
     OP_LAST = OP_AFTER_LAST - 1, /**< Last real opcode. */

@@ -1979,7 +1979,17 @@ append_ibl_head(dcontext_t *dcontext, instrlist_t *ilist, ibl_code_t *ibl_code,
          *>>>    andl    $0x3fff,%xcx                                    */
         mask_opnd = opnd_create_immed_int(0x3fff, OPSZ_4);
     }
-    mask = INSTR_CREATE_and(dcontext, opnd_create_reg(SCRATCH_REG2), mask_opnd);
+#ifdef X64
+    /* With no offset the hash mask fits the table's uint capacity. AND to
+     * ECX zero-extends the index and saves the byte that would put the
+     * final jump on a second cache line. Keep the full tag in RBX.
+     */
+    if (table_in_tls && HASHTABLE_IBL_OFFSET(ibl_code->branch_type) == 0) {
+        opnd_set_size(&mask_opnd, OPSZ_4);
+        mask = INSTR_CREATE_and(dcontext, opnd_create_reg(REG_ECX), mask_opnd);
+    } else
+#endif
+        mask = INSTR_CREATE_and(dcontext, opnd_create_reg(SCRATCH_REG2), mask_opnd);
     APP(ilist, mask);
     if (absolute) {
         add_patch_entry(
@@ -2056,20 +2066,17 @@ append_ibl_head(dcontext_t *dcontext, instrlist_t *ilist, ibl_code_t *ibl_code,
                         GET_IB_FTABLE(ibl_code, target_trace_table, table));
         APP(ilist, table);
     } else { /* !absolute && (table_in_tls  || only_spill_state_in_tls) */
-        /* we have the base added separately already, so we skip the lea and
-         * use faster and smaller add sequences for our shift
-         */
-        uint i;
+        uint offset = HASHTABLE_IBL_OFFSET(ibl_code->branch_type);
         opnd_t table_opnd;
 
-        ASSERT_NOT_IMPLEMENTED(HASHTABLE_IBL_OFFSET(ibl_code->branch_type) <=
-                               IBL_HASH_FUNC_OFFSET_MAX);
-        /* are 4 adds faster than 1 lea, for x64? */
-        for (i = IBL_HASH_FUNC_OFFSET_MAX;
-             i > HASHTABLE_IBL_OFFSET(ibl_code->branch_type); i--) {
+        ASSERT_NOT_IMPLEMENTED(offset <= IBL_HASH_FUNC_OFFSET_MAX);
+        /* Scale the masked tag to a byte offset without a chain of dependent
+         * adds. The hash mask already accounts for the ignored low bits.
+         */
+        if (offset < IBL_HASH_FUNC_OFFSET_MAX) {
             APP(ilist,
-                INSTR_CREATE_add(dcontext, opnd_create_reg(SCRATCH_REG2),
-                                 opnd_create_reg(SCRATCH_REG2)));
+                INSTR_CREATE_shl(dcontext, opnd_create_reg(SCRATCH_REG2),
+                                 OPND_CREATE_INT8(IBL_HASH_FUNC_OFFSET_MAX - offset)));
         }
         /* we separately add the lookuptable base since we'd need an extra register
          * to do it in combination with the shift:
@@ -2359,6 +2366,8 @@ emit_indirect_branch_lookup(dcontext_t *dcontext, generated_code_t *code, byte *
     instr_t *target_delete_entry;
     patch_list_t *patch = &ibl_code->ibl_patch;
     bool absolute = !ibl_code->thread_shared_routine;
+    bool single_restore = target_trace_table ? DYNAMO_OPTION(trace_single_restore_prefix)
+                                             : DYNAMO_OPTION(bb_single_restore_prefix);
     bool table_in_tls = SHARED_IB_TARGETS() &&
         (target_trace_table || SHARED_BB_ONLY_IB_TARGETS()) &&
         DYNAMO_OPTION(ibl_table_in_tls);
@@ -2442,6 +2451,22 @@ emit_indirect_branch_lookup(dcontext_t *dcontext, generated_code_t *code, byte *
 #ifdef X64
         if (IS_IBL_TRACE(ibl_code->source_fragment_type) &&
             !GENCODE_IS_X86(code->gencode_mode)) {
+            /* Most trace exits have saved flags already. Align their entry
+             * rather than the prologue: the default x64 hit path fits in
+             * one 64-byte line from here through the indirect jump.
+             */
+            if (GENCODE_IS_X64(code->gencode_mode) && table_in_tls && single_restore) {
+                byte *entry = pc;
+                for (instr_t *in = instrlist_first(&ilist); in != trace_cmp_entry;
+                     in = instr_get_next(in))
+                    entry += instr_length(dcontext, in);
+                size_t pad = PAD((ptr_uint_t)entry, proc_get_cache_line_size());
+                DOCHECK(1, {
+                    SET_TO_NOPS(DR_ISA_AMD64, vmcode_get_writable_addr(pc), pad);
+                });
+                pc += pad;
+                ibl_code->indirect_branch_lookup_routine = pc;
+            }
             /* if -unsafe_ignore_eflags_ibl this will equal regular entry */
             add_patch_marker(patch, trace_cmp_entry, PATCH_ASSEMBLE_ABSOLUTE,
                              0 /* beginning of instruction */,
@@ -2528,10 +2553,7 @@ emit_indirect_branch_lookup(dcontext_t *dcontext, generated_code_t *code, byte *
                              opnd_create_instr(next_fragment_nochasing)));
 
         append_ibl_found(dcontext, &ilist, ibl_code, patch, HASHLOOKUP_START_PC_OFFS,
-                         true, only_spill_state_in_tls,
-                         target_trace_table ? DYNAMO_OPTION(trace_single_restore_prefix)
-                                            : DYNAMO_OPTION(bb_single_restore_prefix),
-                         NULL);
+                         true, only_spill_state_in_tls, single_restore, NULL);
     } else {
         /* case 5232: use INSTR_CREATE_jmp_smart,
          * since release builds can use a short jump
@@ -2725,15 +2747,18 @@ emit_indirect_branch_lookup(dcontext_t *dcontext, generated_code_t *code, byte *
         } else {
             APP(&ilist, RESTORE_FROM_TLS(dcontext, SCRATCH_REG1, DIRECT_STUB_SPILL_SLOT));
         }
-        if (!INTERNAL_OPTION(unsafe_ignore_eflags_ibl)) {
-            /* save flags so we can re-use miss path below */
-            insert_save_eflags(dcontext, &ilist, NULL, 0, IBL_EFLAGS_IN_TLS(),
-                               absolute _IF_X64(x86_to_x64_ibl_opt));
-        }
     } else {
         APP(&ilist,
             XINST_CREATE_load(dcontext, opnd_create_reg(SCRATCH_REG1),
                               OPND_CREATE_MEMPTR(SCRATCH_REG2, FRAGMENT_TAG_OFFS)));
+    }
+    /* A hit targeting a short or absent prefix already restored flags and
+     * XAX. Save them again before the common miss path consumes AX as flags.
+     */
+    if ((single_restore || !ibl_use_target_prefix(ibl_code)) &&
+        !INTERNAL_OPTION(unsafe_ignore_eflags_ibl)) {
+        insert_save_eflags(dcontext, &ilist, NULL, 0, IBL_EFLAGS_IN_TLS(),
+                           absolute _IF_X64(x86_to_x64_ibl_opt));
     }
 
     /* Add to the patch list right away; hashtable stats could be added

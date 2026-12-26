@@ -335,6 +335,48 @@ module_fill_os_data(ELF_PROGRAM_HEADER_TYPE *prog_hdr, /* PT_DYNAMIC entry */
     return res;
 }
 
+/* When discovering an already loaded ELF, view_size describes only the first
+ * mapping. BOLT can place the program headers in a later PT_LOAD, with an
+ * unmapped or inaccessible gap in between. Check the table, not the gap.
+ */
+static bool
+program_headers_readable(app_pc base, size_t view_size, bool at_map)
+{
+    const ELF_HEADER_TYPE *hdr = (const ELF_HEADER_TYPE *)base;
+    size_t offset = hdr->e_phoff;
+    size_t size = hdr->e_phnum * sizeof(ELF_PROGRAM_HEADER_TYPE);
+    if (offset == 0 || size == 0 || hdr->e_phentsize != sizeof(ELF_PROGRAM_HEADER_TYPE))
+        return false;
+    if (offset <= view_size && size <= view_size - offset)
+        return true;
+#ifdef HAVE_MEMINFO_MAPS
+    /* A new file map has no other segments yet. For a loaded image, use the
+     * inner iterator: the caller can already be walking the outer one.
+     */
+    memquery_iter_t iter;
+    if (at_map || POINTER_OVERFLOW_ON_ADD(base, offset) ||
+        !memquery_iterator_start(&iter, base, false /* inner iterator */))
+        return false;
+    app_pc table = base + offset;
+    uint64 inode = 0;
+    bool readable = false;
+    while (memquery_iterator_next(&iter)) {
+        if (iter.vm_start == base && iter.offset == 0)
+            inode = iter.inode;
+        if (iter.vm_end <= table)
+            continue;
+        readable = inode != 0 && iter.inode == inode && TEST(MEMPROT_READ, iter.prot) &&
+            iter.vm_start <= table && iter.offset == (size_t)(iter.vm_start - base) &&
+            size <= (size_t)(iter.vm_end - table);
+        break;
+    }
+    memquery_iterator_stop(&iter);
+    return readable;
+#else
+    return false;
+#endif
+}
+
 /* Identifies the bounds of each segment in the ELF at base.
  * Returned addresses out_base and out_end are relative to the actual
  * loaded module base, so the "base" param should be added to produce
@@ -367,14 +409,9 @@ module_walk_program_headers(app_pc base, size_t view_size, bool at_map, bool dyn
      * maximum page size and subtracting the truncated lowest p_vaddr value.
      * All virtual addresses are assuming the module is loaded at its
      * base address. */
-    ASSERT_CURIOSITY(elf_hdr->e_phoff != 0 &&
-                     elf_hdr->e_phoff + elf_hdr->e_phnum * elf_hdr->e_phentsize <=
-                         view_size);
-    if (elf_hdr->e_phoff != 0 &&
-        elf_hdr->e_phoff + elf_hdr->e_phnum * elf_hdr->e_phentsize <= view_size) {
+    if (program_headers_readable(base, view_size, at_map)) {
         /* walk the program headers */
         uint i;
-        ASSERT_CURIOSITY(elf_hdr->e_phentsize == sizeof(ELF_PROGRAM_HEADER_TYPE));
         /* we need mod_base and mod_end to be fully computed for use in reading
          * out_soname, so we do a full segment walk up front
          */

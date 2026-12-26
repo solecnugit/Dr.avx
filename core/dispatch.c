@@ -184,6 +184,23 @@ d_r_dispatch(dcontext_t *dcontext)
          * fcache related work to do.
          */
         ASSERT(!RUNNING_WITHOUT_CODE_CACHE());
+#ifdef X86_64
+        /* A dirty thread runs only its own blocks with the VEX upper-zero
+         * marks. dispatch_enter_fcache refuses a flushed one, and the next
+         * trip builds it again. */
+        if (dcontext->rw_dirty) {
+            targetf = rewrite_dirty_fragment(dcontext);
+            if (targetf != NULL) {
+                if (dispatch_enter_fcache(dcontext, targetf))
+                    ASSERT_NOT_REACHED();
+                continue;
+            }
+            /* A NULL build is going native: loop as the shared build below
+             * does, and never enter an unmarked block while still dirty. */
+            if (dcontext->rw_dirty)
+                continue;
+        }
+#endif
         targetf = fragment_lookup_fine_and_coarse(dcontext, dcontext->next_tag, &coarse_f,
                                                   dcontext->last_exit);
 #ifdef UNIX
@@ -371,6 +388,8 @@ dispatch_enter_fcache(dcontext_t *dcontext, fragment_t *targetf)
 {
     fcache_enter_func_t fcache_enter;
     ASSERT(targetf != NULL);
+    /* dravx: a dirty thread enters only its own blocks. */
+    IF_X86_64(ASSERT(!dcontext->rw_dirty || rewrite_is_dirty_fragment(dcontext, targetf)));
     /* ensure we don't take over when we should be going native */
     ASSERT(dcontext->native_exec_postsyscall == NULL);
 
@@ -458,6 +477,38 @@ dispatch_enter_fcache(dcontext_t *dcontext, fragment_t *targetf)
         }
         mcontext->pc = save_pc;
     }
+
+#ifdef X86_64
+    /* While dravx's VEX upper-zero marks are wanted but still off, a thread
+     * could hold a nonzero ZMM upper half that a markerless block leaves in
+     * place. So no thread enters: each waits at the synch point above for a
+     * reset in progress, then tries the reset itself in enter_nolinking. It
+     * yields as a safe spot too, as a thread waiting for a lock does, or a
+     * reset that bails out on a busy thread could keep failing. A reset that
+     * takes the thread there sends it to d_r_dispatch with a context that
+     * yield_at_safe_spot applies. */
+    if (rewrite_zmm_marks_pending(dcontext)) {
+        /* Like the synch point above, the yield runs with the cache kstat
+         * started, which a reset that redirects the thread there expects. */
+        priv_mcontext_t *mc = get_mcontext(dcontext);
+        cache_pc pc = mc->pc;
+        if (!is_dynamo_address(targetf->tag)) {
+            mc->pc = targetf->tag;
+            yield_at_safe_spot(dcontext, THREAD_SYNCH_VALID_MCONTEXT);
+        } else
+            os_thread_yield();
+        mc->pc = pc;
+        DOKSTATS({
+            if (TEST(FRAG_IS_TRACE, targetf->flags))
+                KSTOP(fcache_trace_trace);
+            else
+                KSTOP(fcache_default);
+        });
+        enter_couldbelinking(dcontext, NULL, true);
+        trace_abort(dcontext);
+        return false;
+    }
+#endif
 
 #ifdef UNIX
     /* We store this for purposes like signal unlinking (i#2019) */
@@ -759,6 +810,18 @@ set_next_tag_to_prior_syscall(dcontext_t *dcontext)
     ASSERT(is_syscall_at_pc(dcontext, dcontext->next_tag));
 }
 
+/* dravx: a vfork waits while VEX upper-zero marks are wanted, because the
+ * parent could not take the suspend signal of the reset that turns them on. */
+static bool
+defer_vfork(dcontext_t *dcontext)
+{
+#if defined(X86_64) && defined(LINUX)
+    return os_syscall_is_vfork(dcontext) && !rewrite_vfork_begin(dcontext);
+#else
+    return false;
+#endif
+}
+
 static void
 dispatch_enter_dynamorio(dcontext_t *dcontext)
 {
@@ -911,6 +974,7 @@ dispatch_enter_dynamorio(dcontext_t *dcontext)
     if (wherewasi != DR_WHERE_APP) { /* if not first entrance */
         if (get_at_syscall(dcontext))
             handle_post_system_call(dcontext);
+        IF_X86_64(rewrite_vfork_end(dcontext));
 
 #ifdef X86
         /* If the next basic block starts at a debug register value,
@@ -929,7 +993,8 @@ dispatch_enter_dynamorio(dcontext_t *dcontext)
          */
         if (exited_due_to_ni_syscall(dcontext) ||
             instrument_invoke_another_syscall(dcontext)) {
-            if (IF_UNIX_ELSE(dcontext->signals_pending > 0, false)) {
+            if (IF_UNIX_ELSE(dcontext->signals_pending > 0, false) ||
+                defer_vfork(dcontext)) {
                 /* Avoid running the pre-handler and aborting the fcache_enter w/o
                  * a good way to undo the pre-handler.
                  */
@@ -1001,6 +1066,11 @@ dispatch_enter_dynamorio(dcontext_t *dcontext)
                 ASSERT_NOT_REACHED();
 #endif
                 /* Unset the reason. */
+                dcontext->upcontext.upcontext.exit_reason = EXIT_REASON_SELFMOD;
+            } else if (dcontext->upcontext.upcontext.exit_reason == EXIT_REASON_ZMM_UPPER) {
+                /* A nonzero upper half makes this thread dirty, so the top
+                 * of the d_r_dispatch loop gives it its own marked blocks. */
+                IF_X86_64(rewrite_check_zmm_upper(dcontext));
                 dcontext->upcontext.upcontext.exit_reason = EXIT_REASON_SELFMOD;
             } else {
                 /* When adding any new reason, be sure to clear exit_reason,

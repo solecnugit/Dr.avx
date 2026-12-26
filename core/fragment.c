@@ -42,6 +42,9 @@
 #include "globals.h"
 #include "link.h"
 #include "fragment.h"
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 #include "fcache.h"
 #include "emit.h"
 #include "monitor.h"
@@ -3035,6 +3038,9 @@ fragment_delete(dcontext_t *dcontext, fragment_t *f, uint actions)
         if (TEST(FRAGDEL_NEED_CHLINK_LOCK, actions) && TEST(FRAG_SHARED, f->flags))
             release_recursive_lock(&change_linking_lock);
     }
+    /* dravx: a dirty thread's table forgets its deleted blocks, after
+     * incoming_remove_fragment has seen the block is one. */
+    IF_X86_64(rewrite_dirty_forget(dcontext, f));
 
 #ifdef LINUX
     if (TEST(FRAG_HAS_RSEQ_ENDPOINT, f->flags))

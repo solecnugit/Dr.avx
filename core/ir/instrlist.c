@@ -78,6 +78,7 @@ instrlist_init(instrlist_t *ilist)
     ilist->fall_through_bb = NULL;
     ilist->has_avx512 = false;
     ilist->need_spill_simd = false;
+    ilist->zmm_marked = false;
 #ifdef ARM
     ilist->auto_pred = DR_PRED_NONE;
 #endif

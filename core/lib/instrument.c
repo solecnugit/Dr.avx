@@ -5311,6 +5311,18 @@ dr_insert_clean_call_ex_varg(void *drcontext, instrlist_t *ilist, instr_t *where
         encode_pc = vmcode_unreachable_pc();
     else
         encode_pc = vmcode_get_start();
+#ifdef X86_64
+    /* An out-of-reach save routine is called through r11 before r11 is saved,
+     * which loses the app's r11: save inline instead.  Without -vm_reserve
+     * (vmcode_get_start() is NULL) no routine counts as reachable.
+     */
+    if (cci.out_of_line_swap &&
+        (!reachable_cti_is_direct(encode_pc, get_clean_call_save(dcontext, GENCODE_X64),
+                                  false) ||
+         !reachable_cti_is_direct(encode_pc,
+                                  get_clean_call_restore(dcontext, GENCODE_X64), false)))
+        cci.out_of_line_swap = false;
+#endif
     dstack_offs = prepare_for_call_ex(dcontext, &cci, ilist, insert_at, encode_pc);
     /* PR 218790: we assume that dr_prepare_for_call() leaves stack 16-byte
      * aligned, which is what insert_meta_call_vargs requires.

@@ -233,6 +233,12 @@ should_wait_at_safe_spot(dcontext_t *dcontext);
 void
 check_wait_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_state);
 
+/* Yields once at a safe spot with cur_state, then acts as
+ * check_wait_at_safe_spot: waits for any synch that took the thread there and
+ * applies a context the synch set, so the thread never runs on through one. */
+void
+yield_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_state);
+
 /* use with care!  normally check_wait_at_safe_spot() should be called instead */
 void
 set_synch_state(dcontext_t *dcontext, thread_synch_permission_t state);

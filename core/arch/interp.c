@@ -108,6 +108,8 @@ fixup_last_cti(dcontext_t *dcontext, instrlist_t *trace, app_pc next_tag, uint n
                instr_t *start_instr, instr_t *end_instr);
 bool
 mangle_trace(dcontext_t *dcontext, instrlist_t *ilist, monitor_data_t *md);
+static void
+rewrite_avx512_ilist(dcontext_t *dcontext, instrlist_t *ilist);
 
 /* we use a branch limit of 1 to make it easier for the trace
  * creation mechanism to stitch basic blocks together
@@ -126,6 +128,11 @@ mangle_trace(dcontext_t *dcontext, instrlist_t *ilist, monitor_data_t *md);
  * cases that will trigger the size assertion!
  */
 /* define replaced by -max_bb_instrs option */
+/* A single masked AVX-512 operation can expand into hundreds of instructions,
+ * so an x64 block also stops after this many rewrites, independently of
+ * -max_bb_instrs, or after fewer when the rewrite does not fit a fragment.
+ */
+enum { MAX_BB_AVX512_REWRITES = 16 };
 
 /* exported so micro routines can assert whether held */
 DECLARE_CXTSWPROT_VAR(mutex_t bb_building_lock, INIT_LOCK_FREE(bb_building_lock));
@@ -234,6 +241,10 @@ typedef struct {
     instr_t *instr;                    /* the current instr */
     int eflags;
     app_pc pretend_pc; /* selfmod only: decode from separate pc */
+#ifdef X86_64
+    uint max_rewrites; /* AVX-512 rewrites after which the block stops */
+    bool zmm_marked;   /* for a dirty thread: give the block the marks */
+#endif
 #ifdef ARM
     dr_pred_type_t svc_pred; /* predicate for conditional svc */
 #endif
@@ -276,6 +287,7 @@ init_build_bb(build_bb_t *bb, app_pc start_pc, bool app_interp, bool for_cache, 
     bb->follow_direct = !TEST(FRAG_SELFMOD_SANDBOXED, known_flags);
     bb->flags = known_flags;
     bb->ibl_branch_type = IBL_GENERIC; /* initialization only */
+    IF_X86_64(bb->max_rewrites = MAX_BB_AVX512_REWRITES;)
 #ifdef ARM
     bb->svc_pred = DR_PRED_NONE;
 #endif
@@ -637,6 +649,14 @@ eflags_analysis(instr_t *instr, int status, uint *eflags_6)
     uint e6_w2r = EFLAGS_WRITE_TO_READ(e6);
     uint instr_eflags = instr_get_arith_flags(instr, DR_QUERY_DEFAULT);
 
+#ifdef X86
+    /* A fault handler can observe the incoming flags before the access commits,
+     * even if this instruction itself would overwrite them (e.g. cmp [mem]).
+     */
+    if (instr_is_app(instr) && (instr_reads_memory(instr) || instr_writes_memory(instr)))
+        instr_eflags |= EFLAGS_READ_ARITH;
+#endif
+
     /* Keep going until result is non-zero, also keep going if
      * result is writes to OF to see if later writes to rest of flags
      * before reading any, and keep going if reads one of the 6 to see
@@ -872,6 +892,7 @@ bb_process_invalid_instr(dcontext_t *dcontext, build_bb_t *bb)
          */
         ASSERT(dcontext->bb_build_info == bb);
         bb_build_abort(dcontext, true /*clean vm area*/, true /*unlock*/);
+        IF_X86(rewrite_check_undecodable(dcontext, bb->instr_start));
         /* XXX: we use illegal instruction here, even though we
          * know windows uses different exception codes for different
          * types of invalid instructions (for ex. STATUS_INVALID_LOCK
@@ -3081,6 +3102,35 @@ bb_safe_to_stop(dcontext_t *dcontext, instrlist_t *ilist, instr_t *stop_after)
     return true;
 }
 
+#ifdef X86_64
+/* Whether bb may not fit in a fragment. Measures only the body, which a
+ * rebuild for state translation reproduces exactly, and bounds the prefix
+ * and exit stubs, whose sizes depend on flags that rebuild does not have.
+ * A sandboxed block also carries a copy of its app code.
+ */
+static bool
+bb_body_too_large(dcontext_t *dcontext, build_bb_t *bb)
+{
+    enum { STUB_BOUND = 256 };
+    instrlist_t *ilist = bb->ilist;
+    uint instrs = 0, exits = 0;
+    uint size = TEST(FRAG_SELFMOD_SANDBOXED, bb->flags) ? (uint)(bb->cur_pc - bb->start_pc) + sizeof(uint) : 0;
+    instr_t *in;
+    for (in = instrlist_first(ilist); in != NULL; in = instr_get_next(in)) {
+        instrs += instr_ok_to_emit(in);
+        exits += instr_is_exit_cti(in);
+    }
+    uint limit = MAX_FRAGMENT_SIZE - STUB_BOUND * (exits + 1);
+    if (size + instrs * MAX_INSTR_LENGTH <= limit)
+        return false;
+    for (in = instrlist_first(ilist); in != NULL; in = instr_get_next(in)) {
+        if (instr_ok_to_emit(in))
+            size += instr_length(dcontext, in);
+    }
+    return size > limit;
+}
+#endif
+
 /* Interprets the application's instructions until the end of a basic
  * block is found, and prepares the resulting instrlist for creation of
  * a fragment, but does not create the fragment, just returns the instrlist.
@@ -3117,6 +3167,7 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
      */
     int total_branches = 0;
     uint total_instrs = 0;
+    IF_X86_64(uint num_rewrites = 0;)
     /* maximum number of instructions for current basic block */
     uint cur_max_bb_instrs = DYNAMO_OPTION(max_bb_instrs);
     uint total_writes = 0;  /* only used for selfmod */
@@ -3128,16 +3179,14 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
 #endif
     app_pc page_start_pc = (app_pc)NULL;
     bool bb_build_nested = false;
+    /* What a rebuild with a lower AVX-512 rewrite cap starts from. */
+    IF_X86_64(build_bb_t entry = *bb;)
     /* Caller will free objects allocated here so we must use the passed-in
      * dcontext for allocation; we need separate var for non-global dcontext.
      */
     dcontext_t *my_dcontext = get_thread_private_dcontext();
     DEBUG_DECLARE(bool regenerated = false;)
     bool stop_bb_on_fallthrough = false;
-
-    // bool is_exist_avx512_instr = false;
-    // bool cur_instr_is_avx512 = false;
-    // bool is_k_instr = false;
 
     // Following two used for poor perfermance way of emualating instr functionality all in C
     // bool is_emu_trans_avx512_instr = false;
@@ -3178,6 +3227,12 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
     } else
         ASSERT(dynamo_exited);
 
+#if defined(X86) || defined(CHECK_RETURNS_SSE2)
+    /* On x86, checking for VEX-encoded mask operations used to up-decode
+     * every non-CTI after decode_cti. Decode once, as for state recreation.
+     */
+    bb->full_decode = true;
+#else
     if ((bb->record_translation && !INTERNAL_OPTION(fast_client_decode)) ||
         !bb->for_cache
              /* to split riprel, need to decode every instr */
@@ -3188,11 +3243,7 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
         IF_LINUX(||
                  (!vmvector_empty(d_r_rseq_areas) && vmvector_overlap(d_r_rseq_areas, bb->start_pc, bb->start_pc + 1))))
         bb->full_decode = true;
-    else {
-#ifdef CHECK_RETURNS_SSE2
-        bb->full_decode = true;
 #endif
-    }
 
     LOG(THREAD, LOG_INTERP, 3, "\ninterp%s: ", IF_X86_64_ELSE(X64_MODE_DC(dcontext) ? "" : " (x86 mode)", ""));
     BBPRINT(bb, 3, "start_pc = " PFX "\n", bb->start_pc);
@@ -3243,6 +3294,7 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
      * on unreadable on any check_thread_vm_area call
      */
     bb->ilist = instrlist_create(dcontext);
+    IF_X86_64(bb->ilist->zmm_marked = bb->zmm_marked;)
     bb->instr = NULL;
 
     /* avoid discrepancy in finding invalid instructions between fast decode
@@ -3378,26 +3430,22 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
                 break;
             }
 
-            // detect avx512 instr by evex prefix
-            if (instr_get_prefix_flag(bb->instr, PREFIX_EVEX)) {
+            /* A later block can read a ZMM cleared by a VEX-only block.
+             * Only EVEX and VEX-encoded opmask instructions need expansion.
+             */
+            if (instr_get_prefix_flag(bb->instr, PREFIX_EVEX | PREFIX_VEX_2B | PREFIX_VEX_3B)) {
                 bb->ilist->has_avx512 = true;
-                bb->instr->is_avx512_instr = true;
+                bb->instr->is_avx512_instr =
+                    instr_get_prefix_flag(bb->instr, PREFIX_EVEX) || instr_is_opmask(bb->instr);
+                IF_X86_64(num_rewrites += bb->instr->is_avx512_instr;)
 #    ifdef DEBUG
-                LOG(THREAD, LOG_INTERP, 3, "|=> avx512 instr at:%p, current pc at:%p\n", bb->instr_start, bb->cur_pc);
-                print_file(STD_OUTF, "\n|=> avx512 instr at:%p, current pc at:%p\n", bb->instr_start, bb->cur_pc);
-                disassemble_with_bytes(dcontext, bb->instr_start, STD_OUTF);
-#    endif
-            }
-
-            // detect non evex prefix avx512 mask register manipulation related instr
-            if (instr_get_opcode(bb->instr) >= OP_kmovw && instr_get_opcode(bb->instr) <= OP_ktestd) {
-                bb->ilist->has_avx512 = true;
-                bb->instr->is_avx512_instr = true;
-#    ifdef DEBUG
-                LOG(THREAD, LOG_INTERP, 3, "|=> avx512 instr at:%p, current pc at:%p\n", bb->instr_start, bb->cur_pc);
-                print_file(STD_OUTF, "\n|=> avx512 mask related instr at:%p, current pc at:%p\n", bb->instr_start,
-                           bb->cur_pc);
-                disassemble_with_bytes(dcontext, bb->instr_start, STD_OUTF);
+                if (bb->instr->is_avx512_instr) {
+                    LOG(THREAD, LOG_INTERP, 3, "|=> avx512 instr at:%p, current pc at:%p\n",
+                        bb->instr_start, bb->cur_pc);
+                    print_file(STD_OUTF, "\n|=> avx512 instr at:%p, current pc at:%p\n",
+                               bb->instr_start, bb->cur_pc);
+                    disassemble_with_bytes(dcontext, bb->instr_start, STD_OUTF);
+                }
 #    endif
             }
 #endif
@@ -3804,6 +3852,28 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
                 break;
         }
 #endif
+#ifdef X86_64
+        /* The rewrite calls out after the instruction to copy dravx's AVX-512
+         * state, which persisted code could not reach. */
+        else if (rewrite_is_xstate_op(bb->instr)) {
+            if (instr_saves_float_pc(bb->instr))
+                bb_process_float_pc(dcontext, bb);
+            if (bb->mangle_ilist && rewrite_xstate_op(dcontext, bb->ilist, bb->instr)) {
+                bb->exit_type |= LINK_SPECIAL_EXIT;
+                bb->flags |= FRAG_CANNOT_BE_TRACE;
+            }
+            bb->flags &= ~FRAG_COARSE_GRAIN;
+            break;
+        }
+        /* While VEX upper-zero marks are off, the block leaves the cache right
+         * after a ZMM0-15 write, before a markerless block can run. */
+        else if (bb->mangle_ilist && rewrite_zmm_exit(dcontext, bb->ilist, bb->instr)) {
+            bb->exit_type |= LINK_SPECIAL_EXIT;
+            bb->flags |= FRAG_CANNOT_BE_TRACE;
+            bb->flags &= ~FRAG_COARSE_GRAIN;
+            break;
+        }
+#endif
         else if (instr_saves_float_pc(bb->instr)) {
             bb_process_float_pc(dcontext, bb);
             break;
@@ -3814,14 +3884,14 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
             BBPRINT(bb, 3, "reached end pc " PFX ", stopping\n", bb->stop_pc);
             break;
         }
-        if (total_instrs > DYNAMO_OPTION(max_bb_instrs)) {
+        if (total_instrs > DYNAMO_OPTION(max_bb_instrs) IF_X86_64(|| num_rewrites >= bb->max_rewrites)) {
             /* this could be an enormous basic block, or it could
              * be some degenerate infinite-loop case like a call
              * to a function that calls exit() and then calls itself,
              * so just end it here, we'll pick up where we left off
              * if it's legit
              */
-            BBPRINT(bb, 3, "reached -max_bb_instrs(%d): %d, ", DYNAMO_OPTION(max_bb_instrs), total_instrs);
+            BBPRINT(bb, 3, "reached block limit at %d instructions, ", total_instrs);
             if (bb_safe_to_stop(dcontext, bb->ilist, NULL)) {
                 BBPRINT(bb, 3, "stopping\n");
                 STATS_INC(num_max_bb_instrs_enforced);
@@ -4257,6 +4327,36 @@ build_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
         build_bb_ilist(dcontext, bb);
         return;
     }
+
+#ifdef X86_64
+    /* A masked byte store rewrites to over 4 KB, so even a capped number of
+     * rewrites can overflow a fragment. Rebuild from the state at entry with
+     * half as many. The decision depends only on the app code and the body
+     * the rewrite produces, so the rebuild for state translation, which
+     * reproduces the body exactly, cuts the block at the same instruction.
+     * Unmangled builds (decode_as_bb, and trace recreation for a client
+     * hook) never measure and can end later. A block holding a single
+     * rewrite cannot be cut further: if that one expansion is over the
+     * limit, emitting it still stops the program.
+     */
+    if (num_rewrites > 1 && num_rewrites / 2 < bb->max_rewrites && bb_body_too_large(dcontext, bb)) {
+        BBPRINT(bb, 2, "*** rebuilding bb with at most %d AVX-512 rewrites to fit a fragment\n", num_rewrites / 2);
+        STATS_INC(num_bb_avx512_size_cuts);
+        instrlist_clear_and_destroy(dcontext, bb->ilist);
+        if (bb->vmlist != NULL)
+            vm_area_destroy_list(dcontext, bb->vmlist);
+        if (bb->unmangled_ilist != NULL && *bb->unmangled_ilist != NULL) {
+            instrlist_clear_and_destroy(dcontext, *bb->unmangled_ilist);
+            *bb->unmangled_ilist = NULL;
+        }
+        *bb = entry;
+        /* The caller's vmlist was part of the one freed above. */
+        bb->vmlist = NULL;
+        bb->checked_start_vmarea = false;
+        bb->max_rewrites = num_rewrites / 2;
+        build_bb_ilist(dcontext, bb);
+    }
+#endif
 }
 
 /* Call when about to throw exception or other drastic action in the
@@ -4292,8 +4392,13 @@ bb_build_abort(dcontext_t *dcontext, bool clean_vmarea, bool unlock)
                 ASSERT_OWN_MUTEX(USE_BB_BUILDING_LOCK(), &bb_building_lock);
                 SHARED_BB_UNLOCK();
                 KSTOP_REWIND(bb_building);
-            } else
+            } else {
                 ASSERT_DO_NOT_OWN_MUTEX(USE_BB_BUILDING_LOCK(), &bb_building_lock);
+                /* dravx: a temp-private build, such as a dirty thread's
+                 * marked block, holds no lock but did start bb_building. */
+                if (bb->for_cache)
+                    KSTOP_REWIND(bb_building);
+            }
         }
         dcontext->bb_build_info = NULL;
     }
@@ -4380,12 +4485,24 @@ mangle_bb_ilist(dcontext_t *dcontext, build_bb_t *bb)
     // We do the avx512, after all translation has been done, to avoid the seg_ref use,
     // which we need to reserve but will be mangled by `mangle_seg_ref, and manlge_mov_seg`
     // TODO: try path
-    if (bb->ilist->has_avx512) {
-        init_zmm_to_ymm_pair_mapping();
-        exec_rewrite_avx512_bb(dcontext, bb->ilist);
-    }
+    rewrite_avx512_ilist(dcontext, bb->ilist);
 
     return true;
+}
+
+/* Runs after d_r_mangle on a block, or on a trace rebuilt from app code. */
+static void
+rewrite_avx512_ilist(dcontext_t *dcontext, instrlist_t *ilist)
+{
+    if (ilist->has_avx512) {
+        init_zmm_to_ymm_pair_mapping();
+        exec_rewrite_avx512_bb(dcontext, ilist);
+    }
+    /* Check even unmarked blocks: the decoder's classification is part of
+     * what we want to verify.
+     */
+    if (DYNAMO_OPTION(rw_verify))
+        verify_avx512_bb(dcontext, ilist);
 }
 
 /* Interprets the application's instructions until the end of a basic
@@ -4927,9 +5044,9 @@ exit_interp_build_bb(dcontext_t *dcontext, build_bb_t *bb)
  * block is found, and then creates a fragment for the basic block.
  * DOES NOT look in the hashtable to see if such a fragment already exists!
  */
-fragment_t *
-build_basic_block_fragment(dcontext_t *dcontext, app_pc start, uint initial_flags, bool link, bool visible,
-                           bool for_trace, instrlist_t **unmangled_ilist)
+static fragment_t *
+build_bb_fragment_common(dcontext_t *dcontext, app_pc start, uint initial_flags, bool link, bool visible,
+                         bool for_trace, instrlist_t **unmangled_ilist, bool zmm_marked)
 {
     fragment_t *f;
     build_bb_t bb;
@@ -4947,6 +5064,7 @@ build_basic_block_fragment(dcontext_t *dcontext, app_pc start, uint initial_flag
     image_entry = check_for_image_entry(start);
 
     init_interp_build_bb(dcontext, &bb, start, initial_flags, for_trace, unmangled_ilist);
+    IF_X86_64(bb.zmm_marked = zmm_marked;)
     if (at_native_exec_gateway(dcontext, start, &bb.native_call _IF_DEBUG(false /*not xfer tgt*/))) {
         DODEBUG({ report_native_module(dcontext, bb.start_pc); });
         /* PR 232617 - build_native_exec_bb doesn't support setting translation
@@ -4968,6 +5086,7 @@ build_basic_block_fragment(dcontext_t *dcontext, app_pc start, uint initial_flag
             vm_area_destroy_list(dcontext, bb.vmlist);
             dcontext->bb_build_info = NULL;
             init_interp_build_bb(dcontext, &bb, start, initial_flags, for_trace, unmangled_ilist);
+            IF_X86_64(bb.zmm_marked = zmm_marked;)
             /* PR 232617 - build_native_exec_bb doesn't support setting
              * translation info, but it also doesn't pass the built bb to the
              * client (it contains no app code) so we don't need it. */
@@ -4986,6 +5105,9 @@ build_basic_block_fragment(dcontext_t *dcontext, app_pc start, uint initial_flag
         ASSERT(bb.overlap_info == NULL || bb.overlap_info->contiguous);
         jitopt_add_dgc_bb(bb.start_pc, bb.end_pc, TEST(FRAG_IS_TRACE_HEAD, bb.flags));
     }
+
+    /* A block with the marks is only for the dirty thread that built it. */
+    ASSERT(!zmm_marked || (TEST(FRAG_TEMP_PRIVATE, bb.flags) && !TEST(FRAG_SHARED, bb.flags) && !link && !visible));
 
     /* emit fragment into fcache */
     KSTART(bb_emit);
@@ -5032,6 +5154,24 @@ build_basic_block_fragment_done:
     KSTOP(bb_building);
     return f;
 }
+
+fragment_t *
+build_basic_block_fragment(dcontext_t *dcontext, app_pc start, uint initial_flags, bool link, bool visible,
+                           bool for_trace, instrlist_t **unmangled_ilist)
+{
+    return build_bb_fragment_common(dcontext, start, initial_flags, link, visible, for_trace, unmangled_ilist,
+                                    false);
+}
+
+#ifdef X86_64
+fragment_t *
+build_zmm_marked_bb_fragment(dcontext_t *dcontext, app_pc start)
+{
+    return build_bb_fragment_common(dcontext, start,
+                                    FRAG_TEMP_PRIVATE | FRAG_CANNOT_BE_TRACE | FRAG_HAS_TRANSLATION_INFO,
+                                    false /*!link*/, false /*!visible*/, false /*!for_trace*/, NULL, true);
+}
+#endif
 
 /* Builds an instrlist_t as though building a bb from pretend_pc, but decodes
  * from pc.
@@ -5300,6 +5440,7 @@ recreate_fragment_ilist(dcontext_t *dcontext, byte *pc,
                 }
             } /* else we mangled one bb at a time up above */
 
+            IF_X86_64(fixup_direct_call_trace_exit(dcontext, ilist));
 #ifdef INTERNAL
             /* we only optimize traces */
             if (dynamo_options.optimize) {
@@ -5541,36 +5682,148 @@ insert_transparent_comparison(dcontext_t *dcontext, instrlist_t *trace, instr_t 
 }
 
 #if defined(X86) && defined(X64)
+/* Match the movabs, push, restore from insert_call_return_address, whether
+ * copied from a cached bb or recreated from application instructions.
+ */
+static instr_t *
+call_return_address_load(dcontext_t *dcontext, instrlist_t *trace, instr_t *targeter, reg_id_t reg, ushort slot)
+{
+    if (!X64_MODE_DC(dcontext) || !EXIT_IS_CALL(instr_exit_branch_type(targeter)))
+        return NULL;
+    instr_t *restore = instr_get_prev_expanded(dcontext, trace, targeter);
+    if (restore == NULL || instr_get_opcode(restore) != OP_mov_ld || !instr_is_tls_restore(restore, reg, slot))
+        return NULL;
+    opnd_t scratch = opnd_create_reg(reg);
+    instr_t *push = instr_get_prev_expanded(dcontext, trace, restore);
+    if (push == NULL || instr_get_opcode(push) != OP_push || !opnd_same(instr_get_src(push, 0), scratch))
+        return NULL;
+    instr_t *load = instr_get_prev_expanded(dcontext, trace, push);
+    if (load == NULL || instr_get_opcode(load) != OP_mov_imm || !opnd_same(instr_get_dst(load, 0), scratch) ||
+        !opnd_is_immed_int(instr_get_src(load, 0)))
+        return NULL;
+    return load;
+}
+
+/* A trace-ending direct call always jumps out of the trace. Put the movabs
+ * behind that jump as a readable literal and push its immediate directly.
+ * The encoder resolves the RIP displacement after exit padding. Keep the
+ * original push and its fault translation, without ever clobbering RCX.
+ */
+int
+fixup_direct_call_trace_exit(dcontext_t *dcontext, instrlist_t *trace)
+{
+#    if !defined(LOAD_TO_CONST) && !defined(SIDELINE)
+    instr_t *exit = instrlist_last(trace);
+    if (IF_INTERNAL_ELSE(dynamo_options.optimize, false) || exit == NULL || !instr_is_exit_cti(exit) ||
+        !instr_is_ubr(exit) || !instr_ok_to_emit(exit) || !TEST(LINK_DIRECT, instr_exit_branch_type(exit)))
+        return 0;
+    instr_t *load = call_return_address_load(dcontext, trace, exit, REG_RCX, MANGLE_XCX_SPILL_SLOT);
+    if (load == NULL || instr_length(dcontext, load) != 10) /* 48 b9 imm64 */
+        return 0;
+    instr_t *spill = instr_get_prev_expanded(dcontext, trace, load);
+    if (spill == NULL || instr_get_opcode(spill) != OP_mov_st ||
+        !instr_is_tls_spill(spill, REG_RCX, MANGLE_XCX_SPILL_SLOT))
+        return 0;
+    instr_t *push = instr_get_next(load);
+    instr_t *restore = instr_get_next(push);
+    int removed = instr_length(dcontext, spill) + instr_length(dcontext, push) + instr_length(dcontext, restore);
+    instrlist_remove(trace, spill);
+    instr_destroy(dcontext, spill);
+    instrlist_remove(trace, restore);
+    instr_destroy(dcontext, restore);
+    instrlist_remove(trace, load);
+    instrlist_append(trace, load);
+    instr_set_src(push, 0, opnd_create_mem_instr(load, 2, OPSZ_8));
+    instr_set_our_mangling(push, true);
+    return (int)instr_length(dcontext, push) - removed;
+#    else
+    return 0;
+#    endif
+}
+
+/* On a near indirect call, insert_call_return_address may have left the full
+ * return address in RDX until the instruction just before the exit. Use it as
+ * the base for a flag-preserving comparison, avoiding a second spill for RAX.
+ * Return zero if the call needs the general comparison instead.
+ */
+static int
+try_relative_call_cmp(dcontext_t *dcontext, instrlist_t *trace, instr_t *targeter, app_pc next_tag)
+{
+    instr_t *load = call_return_address_load(dcontext, trace, targeter, REG_RDX, TLS_XDX_SLOT);
+    if (load == NULL)
+        return 0;
+    instr_t *restore = instr_get_prev(targeter);
+    ptr_uint_t retaddr = (ptr_uint_t)opnd_get_immed_int(instr_get_src(load, 0));
+    ptr_int_t disp = (ptr_int_t)((ptr_uint_t)next_tag + 1 - retaddr);
+    if (!CHECK_TRUNCATE_TYPE_int(disp))
+        return 0;
+
+    /* ~RCX + RDX + disp = next_tag - RCX, in all 64 bits. On a miss the
+     * same operation recovers the original target for the normal IBL entry.
+     * Both paths restore RDX; the caller restores RCX on a hit.
+     */
+    int added_size = 0;
+    instr_t *hit = INSTR_CREATE_label(dcontext);
+    opnd_t rcx = opnd_create_reg(REG_RCX);
+    opnd_t sum = opnd_create_base_disp(REG_RCX, REG_RDX, 1, (int)disp, OPSZ_lea);
+    for (int i = 0; i < 2; ++i) {
+        added_size += tracelist_add(dcontext, trace, restore, INSTR_CREATE_not(dcontext, rcx));
+        added_size += tracelist_add(dcontext, trace, restore, INSTR_CREATE_lea(dcontext, rcx, sum));
+        if (i == 0) {
+            instr_t *branch = INSTR_CREATE_jecxz(dcontext, opnd_create_instr(hit));
+            instr_set_meta(branch);
+            added_size += tracelist_add(dcontext, trace, restore, branch);
+        }
+    }
+    instr_t *next = instr_get_next(targeter);
+    added_size += tracelist_add(dcontext, trace, next, hit);
+    added_size += tracelist_add(dcontext, trace, next, instr_create_restore_from_tls(dcontext, REG_RDX, TLS_XDX_SLOT));
+    return added_size;
+}
+
 static int
 mangle_x64_ib_in_trace(dcontext_t *dcontext, instrlist_t *trace, instr_t *targeter, app_pc next_tag)
 {
     int added_size = 0;
+    opnd_t expected;
     if (X64_MODE_DC(dcontext) || !DYNAMO_OPTION(x86_to_x64_ibl_opt)) {
         added_size +=
             tracelist_add(dcontext, trace, targeter,
                           INSTR_CREATE_mov_st(dcontext, opnd_create_tls_slot(os_tls_offset(PREFIX_XAX_SPILL_SLOT)),
                                               opnd_create_reg(REG_XAX)));
-        added_size += tracelist_add(
-            dcontext, trace, targeter,
-            INSTR_CREATE_mov_imm(dcontext, opnd_create_reg(REG_XAX), OPND_CREATE_INTPTR((ptr_int_t)next_tag)));
+        instr_t *tag = INSTR_CREATE_mov_imm(dcontext, opnd_create_reg(REG_XAX), OPND_CREATE_INTPTR((ptr_int_t)next_tag));
+        int tag_size = tracelist_add(dcontext, trace, targeter, tag);
+        added_size += tag_size;
+        expected = opnd_create_reg(REG_XAX);
+        if (!INTERNAL_OPTION(unsafe_ignore_eflags_trace)) {
+            /* LAHF overwrites AX. Read the movabs immediate (48 b8 imm64) in
+             * place instead of copying it through TLS. The encoder resolves both
+             * offsets after padding. Traces cannot be components of other traces;
+             * keep the old sequence for optimizers that clone or re-decode them.
+             */
+#    if !defined(LOAD_TO_CONST) && !defined(SIDELINE)
+            if (X64_MODE_DC(dcontext) && tag_size == 10 && IF_INTERNAL_ELSE(!dynamo_options.optimize, true))
+                expected = opnd_create_mem_instr(tag, 2, OPSZ_8);
+            else
+#    endif
+            {
+                expected = opnd_create_tls_slot(os_tls_offset(INDIRECT_STUB_SPILL_SLOT));
+                added_size += tracelist_add(dcontext, trace, targeter,
+                                            INSTR_CREATE_mov_st(dcontext, expected, opnd_create_reg(REG_XAX)));
+            }
+        }
     } else {
         ASSERT(X64_CACHE_MODE_DC(dcontext));
         added_size += tracelist_add(dcontext, trace, targeter,
                                     INSTR_CREATE_mov_ld(dcontext, opnd_create_reg(REG_R8), opnd_create_reg(REG_XAX)));
-        added_size += tracelist_add(
-            dcontext, trace, targeter,
-            INSTR_CREATE_mov_imm(dcontext, opnd_create_reg(REG_R10), OPND_CREATE_INTPTR((ptr_int_t)next_tag)));
+        expected = opnd_create_reg(REG_R10);
+        added_size += tracelist_add(dcontext, trace, targeter,
+                                    INSTR_CREATE_mov_imm(dcontext, expected, OPND_CREATE_INTPTR((ptr_int_t)next_tag)));
     }
     /* saving in the trace and restoring in ibl means that
      * -unsafe_ignore_eflags_{trace,ibl} must be equivalent
      */
     if (!INTERNAL_OPTION(unsafe_ignore_eflags_trace)) {
-        if (X64_MODE_DC(dcontext) || !DYNAMO_OPTION(x86_to_x64_ibl_opt)) {
-            added_size += tracelist_add(
-                dcontext, trace, targeter,
-                INSTR_CREATE_mov_st(dcontext, opnd_create_tls_slot(os_tls_offset(INDIRECT_STUB_SPILL_SLOT)),
-                                    opnd_create_reg(REG_XAX)));
-        }
         /* FIXME: share w/ insert_save_eflags() */
         added_size += tracelist_add(dcontext, trace, targeter, INSTR_CREATE_lahf(dcontext));
         if (!INTERNAL_OPTION(unsafe_ignore_overflow)) { /* OF needs saving */
@@ -5578,22 +5831,9 @@ mangle_x64_ib_in_trace(dcontext_t *dcontext, instrlist_t *trace, instr_t *target
             added_size += tracelist_add(dcontext, trace, targeter,
                                         INSTR_CREATE_setcc(dcontext, OP_seto, opnd_create_reg(REG_AL)));
         }
-        if (X64_MODE_DC(dcontext) || !DYNAMO_OPTION(x86_to_x64_ibl_opt)) {
-            added_size +=
-                tracelist_add(dcontext, trace, targeter,
-                              INSTR_CREATE_cmp(dcontext, opnd_create_reg(REG_XCX),
-                                               opnd_create_tls_slot(os_tls_offset(INDIRECT_STUB_SPILL_SLOT))));
-        } else {
-            added_size += tracelist_add(dcontext, trace, targeter,
-                                        INSTR_CREATE_cmp(dcontext, opnd_create_reg(REG_XCX), opnd_create_reg(REG_R10)));
-        }
-    } else {
-        added_size += tracelist_add(dcontext, trace, targeter,
-                                    INSTR_CREATE_cmp(dcontext, opnd_create_reg(REG_XCX),
-                                                     (X64_MODE_DC(dcontext) || !DYNAMO_OPTION(x86_to_x64_ibl_opt))
-                                                         ? opnd_create_reg(REG_XAX)
-                                                         : opnd_create_reg(REG_R10)));
     }
+    added_size += tracelist_add(dcontext, trace, targeter,
+                                INSTR_CREATE_cmp(dcontext, opnd_create_reg(REG_XCX), expected));
     /* change jmp into jne to trace cmp entry of ibl routine (special entry
      * that is after the eflags save) */
     instr_set_opcode(targeter, OP_jnz);
@@ -5880,7 +6120,10 @@ mangle_indirect_branch_in_trace(dcontext_t *dcontext, instrlist_t *trace, instr_
 #    endif /* CUSTOM_TRACES_RET_REMOVAL */
 
 #    ifdef X64
-    if (X64_CACHE_MODE_DC(dcontext)) {
+    int call_cmp_size = try_relative_call_cmp(dcontext, trace, targeter, next_tag);
+    if (call_cmp_size != 0) {
+        added_size += call_cmp_size;
+    } else if (X64_CACHE_MODE_DC(dcontext)) {
         added_size += mangle_x64_ib_in_trace(dcontext, trace, targeter, next_tag);
     } else {
 #    endif
@@ -5930,7 +6173,7 @@ mangle_indirect_branch_in_trace(dcontext_t *dcontext, instrlist_t *trace, instr_
     added_size += insert_restore_spilled_xcx(dcontext, trace, next);
 
 #    ifdef X64
-    if (X64_CACHE_MODE_DC(dcontext)) {
+    if (X64_CACHE_MODE_DC(dcontext) && call_cmp_size == 0) {
         LOG(THREAD, LOG_INTERP, 4, "next_flags for post-ibl-cmp: 0x%x\n", next_flags);
         if (!TEST(FRAG_WRITES_EFLAGS_6, next_flags) && !INTERNAL_OPTION(unsafe_ignore_eflags_trace)) {
             if (!TEST(FRAG_WRITES_EFLAGS_OF, next_flags) && /* OF was saved */
@@ -6815,6 +7058,15 @@ mangle_trace(dcontext_t *dcontext, instrlist_t *ilist, monitor_data_t *md)
     d_r_mangle(dcontext, ilist, &md->trace_flags, true /*mangle calls*/,
                /* we're post-client so we don't need translations unless storing */
                TEST(FRAG_HAS_TRANSLATION_INFO, md->trace_flags));
+    /* The blocks' unmangled lists were cloned before their AVX-512 rewrite.
+     * Mark the trace as build_bb_ilist marks a block: VEX-only writes need
+     * the rewrite too, for the lazy ZMM upper-zero marker.
+     */
+    for (inst = instrlist_first(ilist); inst != NULL; inst = instr_get_next(inst)) {
+        if (instr_get_prefix_flag(inst, PREFIX_EVEX | PREFIX_VEX_2B | PREFIX_VEX_3B))
+            ilist->has_avx512 = true;
+    }
+    rewrite_avx512_ilist(dcontext, ilist);
     DOLOG(4, LOG_INTERP, {
         LOG(THREAD, LOG_INTERP, 4, "trace ilist after mangling:\n");
         instrlist_disassemble(dcontext, md->trace_tag, ilist, THREAD);
@@ -7584,7 +7836,8 @@ decode_fragment(dcontext_t *dcontext, fragment_t *f, byte *buf, /*IN/OUT*/ uint 
                  * calculate a running offset as we go.
                  */
                 if (opnd_get_pc(instr_get_target(cti)) - start_pc == offs) {
-                    /* cti targets this instr */
+                    /* Several branches can share a target. Re-anchor all of
+                     * them before the trace builder can change distances. */
                     instr_t *real_cti = (instr_t *)instr_get_note(cti);
                     /* PR 333691: do not preserve raw bits of real_cti, since
                      * instrlist may change (e.g., inserted nops).  Must re-encode
@@ -7593,11 +7846,16 @@ decode_fragment(dcontext_t *dcontext, fragment_t *f, byte *buf, /*IN/OUT*/ uint 
                     instr_set_target(real_cti, opnd_create_instr(instr));
                     DOLOG(DF_LOGLEVEL(dcontext), LOG_MONITOR,
                           { d_r_loginst(dcontext, 4, real_cti, "\tre-set intra-fragment target"); });
-                    break;
                 }
             }
             offs += instr_length(dcontext, instr);
         }
+        /* A branch still holding a pc would jump into the old copy of this
+         * fragment, which a trace or a cache flush can free. */
+        DODEBUG({
+            for (cti = instrlist_first(&intra_ctis); cti != NULL; cti = instr_get_next(cti))
+                ASSERT(opnd_is_instr(instr_get_target((instr_t *)instr_get_note(cti))));
+        });
     }
 
     instrlist_clear(dcontext, &intra_ctis);

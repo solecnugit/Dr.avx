@@ -43,7 +43,7 @@
  *       as well.
  */
 #define AVX512_FIRST_OP OP_vmovss
-#define AVX512_LAST_OP OP_vshufi64x2
+#define AVX512_LAST_OP OP_vgf2p8mulb
 
 #define NUM_AVX512_INSTR_OP ((AVX512_LAST_OP - AVX512_FIRST_OP) + 1)
 #define TO_AVX512_RWFUNC_INDEX(opcode) (opcode - AVX512_FIRST_OP)
@@ -325,8 +325,6 @@ replace_and_spill_ymm_pair(dr_ymm_pair_t *ymm_pair);
 #define NEED_SPILL_YMM(reg) (DR_REG_YMM16 <= reg && reg <= DR_REG_YMM31)
 #define NEED_SPILL_ZMM(reg) (DR_REG_ZMM16 <= reg && reg <= DR_REG_ZMM31)
 
-#define MAX_SPILL_AVOIDS 6
-
 typedef struct _spill_reg_pair_t spill_reg_pair_t;
 struct _spill_reg_pair_t {
     reg_id_t reg1;
@@ -355,18 +353,6 @@ find_one_available_spill_xmm(reg_id_t reg);
  */
 reg_id_t
 find_available_spill_xmm_avoiding(reg_id_t reg_to_avoid1, reg_id_t reg_to_avoid2, reg_id_t reg_to_avoid3);
-
-/**
- * @brief Return one YMM spill register that is different from `reg`.
- *
- * Scans the predefined YMM spill slots and returns the first candidate not
- * equal to the avoid register.
- *
- * @param reg Register to avoid
- * @return reg_id_t Chosen YMM spill register, or DR_REG_NULL on error
- */
-reg_id_t
-find_one_available_spill_ymm(reg_id_t reg);
 
 /**
  * @brief Find an available YMM spill register that doesn't conflict with any of the specified registers
@@ -594,52 +580,6 @@ print_zmm_to_ymm_pair_mapping_to_file(int zmm_idx);
 #define EMPTY -1
 
 #define NULL_INSTR NULL
-
-/* ======================================== *
- *          spilled gpr selector
- * ======================================== */
-#define GPR_SPILL_SLOT0 DR_REG_RAX
-#define GPR_SPILL_SLOT1 DR_REG_RCX
-#define GPR_SPILL_SLOT2 DR_REG_RDX
-#define GPR_SPILL_SLOT3 DR_REG_RBX
-#define GPR_SPILL_SLOT4 DR_REG_RSI
-#define GPR_SPILL_SLOT5 DR_REG_RDI
-#define GPR_SPILL_SLOT6 DR_REG_R8
-#define GPR_SPILL_SLOT7 DR_REG_R9
-#define GPR_SPILL_SLOT8 DR_REG_R10
-#define GPR_SPILL_SLOT9 DR_REG_R11
-#define GPR_SPILL_SLOT10 DR_REG_R12
-#define GPR_SPILL_SLOT11 DR_REG_R13
-#define GPR_SPILL_SLOT12 DR_REG_R14
-#define GPR_SPILL_SLOT13 DR_REG_R15
-#define GPR_SPILL_SLOTMAX GPR_SPILL_SLOT13
-#define GPR_SPILL_SLOT_NUM 14
-
-#define find_spills_avoiding_1(out1, num_avoids, ...) \
-    find_available_spill_gprs_avoiding_outptrs(1, (num_avoids), &(out1), __VA_ARGS__)
-
-#define find_spills_avoiding_2(out1, out2, num_avoids, ...) \
-    find_available_spill_gprs_avoiding_outptrs(2, (num_avoids), &(out1), &(out2), __VA_ARGS__)
-
-#define find_spills_avoiding_3(out1, out2, out3, num_avoids, ...) \
-    find_available_spill_gprs_avoiding_outptrs(3, (num_avoids), &(out1), &(out2), &(out3), __VA_ARGS__)
-
-#define find_spills_avoiding_4(out1, out2, out3, out4, num_avoids, ...) \
-    find_available_spill_gprs_avoiding_outptrs(4, (num_avoids), &(out1), &(out2), &(out3), &(out4), __VA_ARGS__)
-
-#define find_spills_avoiding_5(out1, out2, out3, out4, out5, num_avoids, ...)                                \
-    find_available_spill_gprs_avoiding_outptrs(5, (num_avoids), &(out1), &(out2), &(out3), &(out4), &(out5), \
-                                               __VA_ARGS__)
-
-#define find_spills_avoiding_6(out1, out2, out3, out4, out5, out6, num_avoids, ...)                                   \
-    find_available_spill_gprs_avoiding_outptrs(6, (num_avoids), &(out1), &(out2), &(out3), &(out4), &(out5), &(out6), \
-                                               __VA_ARGS__)
-
-reg_id_t
-find_one_available_spill_gpr_avoiding_variadic(int num_avoids, ...);
-
-int
-find_available_spill_gprs_avoiding_outptrs(int needed, int num_avoids, ...);
 
 /* ======================================== *
  *     rewrite util functions signatures

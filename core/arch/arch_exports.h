@@ -149,6 +149,9 @@ typedef struct _spill_state_t {
 #ifdef X86
     reg_t xax, xbx, xcx, xdx; /* general-purpose registers */
     dr_opmask_t k_regs[MCXT_NUM_OPMASK_SLOTS] ALIGN_VAR(8);
+    /* In the alignment gap: 0xff means bits 511:256 are logically zero,
+     * 0 means zmm_regs holds the current value. VEX cannot address ZMM16+. */
+    byte vex_zero[16];
     dr_zmm_t zmm_regs[MCXT_NUM_SIMD_SLOTS] ALIGN_VAR(64);
 #elif defined(AARCHXX)
     reg_t r0, r1, r2, r3;
@@ -221,6 +224,7 @@ typedef struct _local_state_extended_t {
 #    define SCRATCH_REG2 DR_REG_XCX
 #    define SCRATCH_REG3 DR_REG_XDX
 #    define TLS_ZMM_idx_SLOT(zmm_idx) ((ushort)offsetof(spill_state_t, zmm_regs[zmm_idx]))
+#    define TLS_VEX_ZERO_SLOT(i) ((ushort)offsetof(spill_state_t, vex_zero[i]))
 #    define TLS_K_idx_SLOT(k_idx) ((ushort)offsetof(spill_state_t, k_regs[k_idx]))
 #elif defined(AARCHXX)
 #    define TLS_REG0_SLOT ((ushort)offsetof(spill_state_t, r0))
@@ -1357,11 +1361,21 @@ is_jmp_rel8(byte *code_buf, app_pc app_loc, app_pc *jmp_target /* OUT */);
 fragment_t *
 build_basic_block_fragment(dcontext_t *dcontext, app_pc start_pc, uint initial_flags, bool linked, bool visible,
                            bool for_trace, instrlist_t **unmangled_ilist);
+#ifdef X86_64
+/* dravx: a block for a dirty thread, with the VEX upper-zero marks, never
+ * linked, in no fragment table, and with its translations stored. */
+fragment_t *
+build_zmm_marked_bb_fragment(dcontext_t *dcontext, app_pc start_pc);
+#endif
 
 void
 interp(dcontext_t *dcontext);
 uint
 extend_trace(dcontext_t *dcontext, fragment_t *f, linkstub_t *prev_l);
+#if defined(X86) && defined(X64)
+int
+fixup_direct_call_trace_exit(dcontext_t *dcontext, instrlist_t *trace);
+#endif
 int
 append_trace_speculate_last_ibl(dcontext_t *dcontext, instrlist_t *trace, app_pc speculate_next_tag,
                                 bool record_translation);

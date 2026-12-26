@@ -62,6 +62,9 @@
 #include "synch.h"
 #include "native_exec.h"
 #include "jit_opt.h"
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 
 #ifdef ANNOTATIONS
 #    include "annotations.h"
@@ -2466,6 +2469,7 @@ dynamo_thread_exit_pre_client(dcontext_t *dcontext, thread_id_t id)
      * monitor_thread_exit remains later b/c of monitor_remove_fragment calls
      */
     trace_abort_and_delete(dcontext);
+    IF_X86_64(rewrite_dirty_free(dcontext, true));
     fragment_thread_exit(dcontext);
     IF_WINDOWS(loader_pre_client_thread_exit(dcontext));
     instrument_thread_exit_event(dcontext);

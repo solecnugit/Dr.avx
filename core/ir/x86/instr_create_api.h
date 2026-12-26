@@ -2685,6 +2685,39 @@
     instr_create_1dst_2src((dc), OP_vpopcntd, (d), (k), (s))
 #define INSTR_CREATE_vpopcntq_mask(dc, d, k, s) \
     instr_create_1dst_2src((dc), OP_vpopcntq, (d), (k), (s))
+/* AVX512 VBMI2 */
+#define INSTR_CREATE_vpcompressb_mask(dc, d, k, s) \
+    instr_create_1dst_2src((dc), OP_vpcompressb, (d), (k), (s))
+#define INSTR_CREATE_vpcompressw_mask(dc, d, k, s) \
+    instr_create_1dst_2src((dc), OP_vpcompressw, (d), (k), (s))
+#define INSTR_CREATE_vpexpandb_mask(dc, d, k, s) \
+    instr_create_1dst_2src((dc), OP_vpexpandb, (d), (k), (s))
+#define INSTR_CREATE_vpexpandw_mask(dc, d, k, s) \
+    instr_create_1dst_2src((dc), OP_vpexpandw, (d), (k), (s))
+#define INSTR_CREATE_vpopcntb_mask(dc, d, k, s) \
+    instr_create_1dst_2src((dc), OP_vpopcntb, (d), (k), (s))
+#define INSTR_CREATE_vpopcntw_mask(dc, d, k, s) \
+    instr_create_1dst_2src((dc), OP_vpopcntw, (d), (k), (s))
+#define INSTR_CREATE_vpshufbitqmb_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshufbitqmb, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vgf2p8mulb_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vgf2p8mulb, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vgf2p8affineqb_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vgf2p8affineqb, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vgf2p8affineinvqb_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vgf2p8affineinvqb, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vgf2p8mulb(dc, d, s1, s2) \
+    instr_create_1dst_2src((dc), OP_vgf2p8mulb, (d), (s1), (s2))
+#define INSTR_CREATE_vgf2p8affineqb(dc, d, s1, s2, i) \
+    instr_create_1dst_3src((dc), OP_vgf2p8affineqb, (d), (s1), (s2), (i))
+#define INSTR_CREATE_vgf2p8affineinvqb(dc, d, s1, s2, i) \
+    instr_create_1dst_3src((dc), OP_vgf2p8affineinvqb, (d), (s1), (s2), (i))
+#define INSTR_CREATE_gf2p8mulb(dc, d, s) \
+    instr_create_1dst_2src((dc), OP_gf2p8mulb, (d), (s), (d))
+#define INSTR_CREATE_gf2p8affineqb(dc, d, s, i) \
+    instr_create_1dst_3src((dc), OP_gf2p8affineqb, (d), (s), (i), (d))
+#define INSTR_CREATE_gf2p8affineinvqb(dc, d, s, i) \
+    instr_create_1dst_3src((dc), OP_gf2p8affineinvqb, (d), (s), (i), (d))
 
 /** @} */ /* end doxygen group */
 
@@ -3550,6 +3583,20 @@
     instr_create_1dst_3src((dc), OP_vpermps, (d), (k), (s1), (s2))
 #define INSTR_CREATE_vpermb_mask(dc, d, k, s1, s2) \
     instr_create_1dst_3src((dc), OP_vpermb, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpmultishiftqb_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpmultishiftqb, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpshldvw_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshldvw, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpshldvd_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshldvd, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpshldvq_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshldvq, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpshrdvw_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshrdvw, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpshrdvd_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshrdvd, (d), (k), (s1), (s2))
+#define INSTR_CREATE_vpshrdvq_mask(dc, d, k, s1, s2) \
+    instr_create_1dst_3src((dc), OP_vpshrdvq, (d), (k), (s1), (s2))
 #define INSTR_CREATE_vpermd_mask(dc, d, k, s1, s2) \
     instr_create_1dst_3src((dc), OP_vpermd, (d), (k), (s1), (s2))
 #define INSTR_CREATE_vpermw_mask(dc, d, k, s1, s2) \
@@ -4399,6 +4446,18 @@
     instr_create_1dst_4src((dc), OP_valignd, (d), (k), (i), (s1), (s2))
 #define INSTR_CREATE_valignq_mask(dc, d, k, i, s1, s2) \
     instr_create_1dst_4src((dc), OP_valignq, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vpshldw_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vpshldw, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vpshldd_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vpshldd, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vpshldq_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vpshldq, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vpshrdw_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vpshrdw, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vpshrdd_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vpshrdd, (d), (k), (i), (s1), (s2))
+#define INSTR_CREATE_vpshrdq_mask(dc, d, k, i, s1, s2) \
+    instr_create_1dst_4src((dc), OP_vpshrdq, (d), (k), (i), (s1), (s2))
 #define INSTR_CREATE_vfixupimmps_mask(dc, d, k, i, s1, s2) \
     instr_create_1dst_4src((dc), OP_vfixupimmps, (d), (k), (i), (s1), (s2))
 #define INSTR_CREATE_vfixupimmpd_mask(dc, d, k, i, s1, s2) \

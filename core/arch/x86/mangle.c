@@ -863,6 +863,26 @@ insert_clean_call_with_arg_jmp_if_ret_true(dcontext_t *dcontext, instrlist_t *il
     instr_set_target(jcc, opnd_create_instr(false_popa));
 }
 
+/* Returns whether insert_reachable_cti() with these arguments emits a direct cti. */
+bool
+reachable_cti_is_direct(byte *encode_pc, byte *target, bool precise)
+{
+    byte *encode_start;
+    byte *encode_end;
+    if (precise) {
+        encode_start = target + JMP_LONG_LENGTH;
+        encode_end = encode_start;
+    } else if (encode_pc == vmcode_get_start()) {
+        /* consider whole vmcode region */
+        encode_start = encode_pc;
+        encode_end = vmcode_get_end();
+    } else {
+        encode_start = (byte *)PAGE_START(encode_pc - PAGE_SIZE);
+        encode_end = (byte *)ALIGN_FORWARD(encode_pc + PAGE_SIZE, PAGE_SIZE);
+    }
+    return REL32_REACHABLE(encode_start, target) && REL32_REACHABLE(encode_end, target);
+}
+
 /* If !precise, encode_pc is treated as +- a page (meant for clients
  * writing an instrlist to gencode so not sure of exact placement but
  * within a page).
@@ -878,20 +898,7 @@ insert_reachable_cti(dcontext_t *dcontext, instrlist_t *ilist, instr_t *where,
                      byte *encode_pc, byte *target, bool jmp, bool returns, bool precise,
                      reg_id_t scratch, instr_t **inlined_tgt_instr)
 {
-    byte *encode_start;
-    byte *encode_end;
-    if (precise) {
-        encode_start = target + JMP_LONG_LENGTH;
-        encode_end = encode_start;
-    } else if (encode_pc == vmcode_get_start()) {
-        /* consider whole vmcode region */
-        encode_start = encode_pc;
-        encode_end = vmcode_get_end();
-    } else {
-        encode_start = (byte *)PAGE_START(encode_pc - PAGE_SIZE);
-        encode_end = (byte *)ALIGN_FORWARD(encode_pc + PAGE_SIZE, PAGE_SIZE);
-    }
-    if (REL32_REACHABLE(encode_start, target) && REL32_REACHABLE(encode_end, target)) {
+    if (reachable_cti_is_direct(encode_pc, target, precise)) {
         /* For precise, we could consider a short cti, but so far no
          * users are precise so we'll leave that for i#56.
          */
@@ -1037,14 +1044,20 @@ instr_check_xsp_mangling(dcontext_t *dcontext, instr_t *inst, int *xsp_adjust)
         LOG(THREAD_GET, LOG_INTERP, 4, "\tstate track: store to stack\n");
         /* nothing to track: paired lea is what we undo */
     }
-    /* retrieval of target for call* or jmp* */
-    else if ((instr_get_opcode(inst) == OP_movzx &&
-              reg_overlap(opnd_get_reg(instr_get_dst(inst, 0)), REG_XCX)) ||
-             (instr_get_opcode(inst) == OP_mov_ld &&
-              reg_overlap(opnd_get_reg(instr_get_dst(inst, 0)), REG_XCX))) {
-        LOG(THREAD_GET, LOG_INTERP, 4, "\tstate track: ib tgt to *cx\n");
+    /* Indirect target. */
+    else if ((instr_get_opcode(inst) == OP_movzx || instr_get_opcode(inst) == OP_mov_ld) &&
+             reg_overlap(opnd_get_reg(instr_get_dst(inst, 0)), REG_XCX)) {
+        LOG(THREAD_GET, LOG_INTERP, 4, "\tstate track: target to *cx\n");
         /* nothing: our xcx spill restore will undo */
     }
+#ifdef X64
+    /* A fault on the following push restores the spilled scratch register. */
+    else if (instr_get_opcode(inst) == OP_mov_imm &&
+             (opnd_get_reg(instr_get_dst(inst, 0)) == REG_RCX ||
+              opnd_get_reg(instr_get_dst(inst, 0)) == REG_RDX)) {
+        LOG(THREAD_GET, LOG_INTERP, 4, "\tstate track: full-width return pc\n");
+    }
+#endif
     /* part of pop emulation for iretd/lretd in x64 mode */
     else if (instr_get_opcode(inst) == OP_mov_ld &&
              opnd_is_base_disp(instr_get_src(inst, 0)) &&
@@ -1273,6 +1286,33 @@ mangle_far_direct_helper(dcontext_t *dcontext, instrlist_t *ilist, instr_t *inst
                              OPND_CREATE_INT32((ptr_uint_t)pc)));
 }
 
+/* A push imm32 followed by a high-dword patch stalls a nearby return:
+ * its stack load cannot forward from the two overlapping stores.
+ */
+static void
+insert_call_return_address(dcontext_t *dcontext, instrlist_t *ilist, instr_t *where,
+                           int opcode, ptr_uint_t retaddr, opnd_size_t pushsz, uint flags)
+{
+#ifdef X64
+    if ((opcode == OP_call || opcode == OP_call_ind) && X64_MODE_DC(dcontext) &&
+        pushsz == OPSZ_8 && !CHECK_TRUNCATE_TYPE_int((ptr_int_t)retaddr)) {
+        /* The indirect target is already in RCX, and RIP-relative address
+         * translation can use RAX. Use RDX after evaluating the target.
+         */
+        reg_id_t reg = opcode == OP_call_ind ? REG_RDX : REG_RCX;
+        ushort slot = opcode == OP_call_ind ? TLS_XDX_SLOT : MANGLE_XCX_SPILL_SLOT;
+        int offs = opcode == OP_call_ind ? XDX_OFFSET : XCX_OFFSET;
+        PRE(ilist, where, SAVE_TO_DC_OR_TLS(dcontext, flags, reg, slot, offs));
+        PRE(ilist, where,
+            INSTR_CREATE_mov_imm(dcontext, opnd_create_reg(reg), OPND_CREATE_INTPTR(retaddr)));
+        PRE(ilist, where, INSTR_CREATE_push(dcontext, opnd_create_reg(reg)));
+        PRE(ilist, where, RESTORE_FROM_DC_OR_TLS(dcontext, flags, reg, slot, offs));
+        return;
+    }
+#endif
+    insert_push_retaddr(dcontext, ilist, where, retaddr, pushsz);
+}
+
 /***************************************************************************
  * DIRECT CALL
  * Returns new next_instr
@@ -1338,8 +1378,8 @@ mangle_direct_call(dcontext_t *dcontext, instrlist_t *ilist, instr_t *instr,
         insert_push_cs(dcontext, ilist, instr, 0, pushsz);
     }
 
-    /* convert a direct call to a push of the return address */
-    insert_push_retaddr(dcontext, ilist, instr, retaddr, pushsz);
+    insert_call_return_address(dcontext, ilist, instr, instr_get_opcode(instr), retaddr,
+                               pushsz, flags);
 
     /* remove the call */
     instrlist_remove(ilist, instr);
@@ -1562,7 +1602,8 @@ mangle_indirect_call(dcontext_t *dcontext, instrlist_t *ilist, instr_t *instr,
          * though we do go ahead and push cs, we won't pop into cs
          */
     }
-    insert_push_retaddr(dcontext, ilist, next_instr, retaddr, pushsz);
+    insert_call_return_address(dcontext, ilist, next_instr, instr_get_opcode(instr),
+                               retaddr, pushsz, flags);
 
     /* save away xcx so that we can use it */
     /* (it's restored in x86.s (indirect_branch_lookup) */

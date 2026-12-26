@@ -135,6 +135,13 @@ mangle_trace_at_end(void);
 typedef struct _trace_head_counter_t {
     app_pc tag;
     uint counter;
+    /* Recordings from this head that were aborted (e.g., by signal delivery),
+     * and the visits left to skip before counting toward the threshold again.
+     * Each abort doubles the skip so a head that keeps getting aborted stops
+     * paying for trace recording.
+     */
+    ushort aborts;
+    ushort skip;
 } trace_head_counter_t;
 
 typedef struct _trace_bb_build_t {

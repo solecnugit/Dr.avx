@@ -47,6 +47,9 @@
 #include "monitor.h"
 #include "perscache.h"
 #include "instr.h" /* PC_RELATIVE_TARGET */
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 
 /* fragment_t and future_fragment_t are guaranteed to have flags field at same offset,
  * so we use it to find incoming_stubs offset
@@ -1125,6 +1128,8 @@ link_branch(dcontext_t *dcontext, fragment_t *f, linkstub_t *l, fragment_t *targ
             bool hot_patch)
 {
     ASSERT(linkstub_owned_by_fragment(dcontext, f, l));
+    /* dravx: every exit of a dirty thread's block must reach d_r_dispatch. */
+    IF_X86_64(ASSERT(!rewrite_is_dirty_fragment(dcontext, f)));
     /* ASSUMPTION: always unlink before linking to somewhere else, so nop if linked */
     if (INTERNAL_OPTION(nolink) || TEST(LINK_LINKED, l->flags))
         return;
@@ -1551,6 +1556,15 @@ incoming_remove_fragment(dcontext_t *dcontext, fragment_t *f)
      */
     ASSERT(!NEED_SHARED_LOCK(f->flags) || self_owns_recursive_lock(&change_linking_lock));
 
+#ifdef X86_64
+    /* dravx: a dirty thread's block was built unlinked and invisible, so no
+     * incoming list holds its exits and nothing links to it. */
+    if (rewrite_is_dirty_fragment(dcontext, f)) {
+        ASSERT(f->in_xlate.incoming_stubs == NULL);
+        return NULL;
+    }
+#endif
+
     /* if removing shared trace, move its links back to the shadowed shared trace head */
     /* flags not preserved for coarse so we have to check all coarse bbs */
     if (TESTANY(FRAG_TRACE_LINKS_SHIFTED | FRAG_COARSE_GRAIN, f->flags)) {
@@ -1745,6 +1759,13 @@ void
 link_fragment_outgoing(dcontext_t *dcontext, fragment_t *f, bool new_fragment)
 {
     linkstub_t *l;
+#ifdef X86_64
+    /* dravx: a dirty thread's blocks stay unlinked, so every exit reaches
+     * d_r_dispatch, which picks the thread's blocks. A signal or nudge
+     * relinks the fragment it interrupted without asking who unlinked it. */
+    if (rewrite_is_dirty_fragment(dcontext, f))
+        return;
+#endif
     LOG(THREAD, LOG_LINKS, 4, "  linking outgoing links for F%d(" PFX ")\n", f->id,
         f->tag);
     /* ensure some higher-level lock is held if f is shared

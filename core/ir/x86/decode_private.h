@@ -62,13 +62,8 @@
 #define PREFIX_REP 0x4000   /* 0xf3 */
 #define PREFIX_REPNE 0x8000 /* 0xf2 */
 
-/* First 2 are only used during initial decode so if running out of
- * space could replace w/ byte value compare.
- */
-#define PREFIX_VEX_2B 0x000010000
-#define PREFIX_VEX_3B 0x000020000
 #define PREFIX_VEX_L 0x000040000
-/* Also only used during initial decode */
+/* Only used during initial decode */
 #define PREFIX_XOP 0x000080000
 /* Prefixes which are used for AVX-512 */
 #define PREFIX_EVEX_RR 0x000200000

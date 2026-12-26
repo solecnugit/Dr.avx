@@ -43,6 +43,9 @@
 #include "fcache.h"     /* in_fcache() */
 #include "translate.h"
 #include "native_exec.h"
+#if defined(X86_64) && defined(LINUX)
+#    include "rewrite.h"
+#endif
 
 extern vm_area_vector_t *fcache_unit_areas; /* from fcache.c */
 
@@ -673,15 +676,32 @@ set_synch_state(dcontext_t *dcontext, thread_synch_permission_t state)
  * NOTE - Requires the caller is !could_be_linking (i.e. not in an
  * enter_couldbelinking state)
  */
+static void
+wait_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_state, bool yield);
+
 void
 check_wait_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_state)
+{
+    thread_synch_data_t *tsd = (thread_synch_data_t *)dcontext->synch_field;
+    if (tsd->pending_synch_count == 0 || cur_state == THREAD_SYNCH_NONE)
+        return;
+    wait_at_safe_spot(dcontext, cur_state, false);
+}
+
+void
+yield_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_state)
+{
+    ASSERT(cur_state != THREAD_SYNCH_NONE);
+    wait_at_safe_spot(dcontext, cur_state, true);
+}
+
+static void
+wait_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_state, bool yield)
 {
     thread_synch_data_t *tsd = (thread_synch_data_t *)dcontext->synch_field;
     byte cxt[MAX(CONTEXT_HEAP_SIZE_OPAQUE, sizeof(priv_mcontext_t))];
     bool set_context = false;
     bool set_mcontext = false;
-    if (tsd->pending_synch_count == 0 || cur_state == THREAD_SYNCH_NONE)
-        return;
     ASSERT(tsd->pending_synch_count >= 0);
     DEBUG_DECLARE(app_pc pc = get_mcontext(dcontext)->pc;)
     LOG(THREAD, LOG_SYNCH, 2, "waiting for synch with state %d (pc " PFX ")\n", cur_state,
@@ -714,6 +734,8 @@ check_wait_at_safe_spot(dcontext_t *dcontext, thread_synch_permission_t cur_stat
      * once we have detach handling system calls here.
      */
     spinmutex_unlock(tsd->synch_lock);
+    if (yield)
+        os_thread_yield();
     while (tsd->pending_synch_count > 0 && tsd->synch_perm != THREAD_SYNCH_NONE) {
         STATS_INC_DC(dcontext, synch_loops_wait_safe);
 #ifdef WINDOWS
@@ -2075,6 +2097,9 @@ detach_on_permanent_stack(bool internal, bool do_cleanup, dr_stats_t *drstats)
     signal_remove_alarm_handlers(my_dcontext);
 #endif
 
+#if defined(X86_64) && defined(LINUX)
+    rewrite_vfork_bar();
+#endif
     /* suspend all DR-controlled threads at safe locations */
     if (!synch_with_all_threads(THREAD_SYNCH_SUSPENDED_VALID_MCONTEXT, &threads,
                                 &num_threads,

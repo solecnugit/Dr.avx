@@ -52,6 +52,9 @@
 #include "perscache.h"
 #include "synch.h"
 #include "instrument.h"
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 
 /* A code cache is made up of multiple separate mmapped units
  * We grow a unit by resizing, shifting, and relinking, up to a maximum size,
@@ -60,8 +63,8 @@
  * and separate units of different sizes, in any combination.
  * We will build a unit larger than cache_{bb,trace}_unit_max for a single large request,
  * up to the max cache size.
- * To save memory, we don't make units larger than 64KB.  Not much advantage
- * to have huge units.
+ * Small units limit memory use. Large shared trace caches can use transparent
+ * huge pages to reduce instruction TLB misses.
  */
 
 /* to make it easy to switch to INTERNAL_OPTION */
@@ -1383,6 +1386,16 @@ fcache_create_unit(dcontext_t *dcontext, fcache_t *cache, cache_pc pc, size_t si
             commit_size = size;
             STATS_FCACHE_ADD(cache, claimed, size);
             STATS_ADD(fcache_combined_claimed, size);
+#if defined(LINUX) && defined(X86_64)
+        } else if (cache->is_shared && cache->is_trace && !cache->finite_cache &&
+                   cache->max_size == 0 && cache->size >= TRACE_HUGE_PAGE_SIZE / 2 &&
+                   size == DEFAULT_OPTION_VALUE(cache_shared_trace_unit_max) &&
+                   (u->start_pc = heap_try_map_trace_page()) != NULL) {
+            /* Only grow in huge pages once the trace working set warrants it.
+             * Leave explicit sizing and capacity limits alone.
+             */
+            commit_size = size = TRACE_HUGE_PAGE_SIZE;
+#endif
         } else {
             /* Allocate new unit. */
             commit_size = DYNAMO_OPTION(cache_commit_increment);
@@ -4154,10 +4167,21 @@ fcache_reset_all_caches_proactively(uint target)
     /* synch with other threads also trying to call this routine */
     /* FIXME: use a cleaner model than having callers grab this lock? */
     ASSERT_OWN_MUTEX(true, &reset_pending_lock);
-    if (reset_in_progress) {
+    /* A vfork parent could never acknowledge the suspend, and a reset would
+     * deadlock with a detach that suspends every thread too. */
+    if (reset_in_progress IF_X86_64(|| rewrite_reset_barred())) {
         d_r_mutex_unlock(&reset_pending_lock);
         return;
     }
+#ifdef INTERNAL
+    /* Tests dravx's retry when a reset aborts on a thread synch failure. */
+    static uint rw_failed_resets;
+    if (rw_failed_resets < INTERNAL_OPTION(rw_fail_resets)) {
+        rw_failed_resets++;
+        d_r_mutex_unlock(&reset_pending_lock);
+        return;
+    }
+#endif
     /* Extra layer of checking to avoid a reset when the user does not want it
      * (xref i#3645).
      */
@@ -4307,6 +4331,7 @@ fcache_reset_all_caches_proactively(uint target)
                  */
                 /* monitor must go first to remove any undeletable private fragments */
                 monitor_thread_reset_free(dcontext);
+                IF_X86_64(rewrite_dirty_free(dcontext, false));
                 fragment_thread_reset_free(dcontext);
                 fcache_thread_reset_free(dcontext);
                 /* arch and os data is all persistent */
@@ -4372,6 +4397,8 @@ fcache_reset_all_caches_proactively(uint target)
                 fragment_thread_reset_init(dcontext);
             }
         }
+        /* Every thread is translated and every fragment deleted. */
+        IF_X86_64(rewrite_zmm_upper_reset());
     }
 
     /* we assume these are atomic and need no locks */

@@ -879,8 +879,11 @@ OPTION_INTERNAL(bool, nop_initial_bblock,
 PC_OPTION_INTERNAL(bool, nullcalls, "do not take over")
 /* replace dynamorio_app_init & _start w/ empty functions */
 
+/* Each visit to an unlinked trace head goes through dispatch until the
+ * trace is built. On x64, promote it sooner to avoid repeated lookups.
+ */
 OPTION_COMMAND_INTERNAL(
-    uint, trace_threshold, 50U, "trace_threshold",
+    uint, trace_threshold, IF_X86_64_ELSE(5U, 50U), "trace_threshold",
     { options->disable_traces = options->trace_threshold == 0; },
     "hot threshold value for trace creation", STATIC, OP_PCACHE_NOP)
 /* Override the default threshold for hot trace selection. */
@@ -924,9 +927,18 @@ OPTION_DEFAULT(uint, selfmod_max_writes, 5, "maximum write instrs per selfmod fr
 /* If this is too large, clients with heavyweight instrumentation hit the
  * "exceeded maximum size" failure.
  */
-// OPTION_DEFAULT(uint, max_bb_instrs, 1024, "maximum instrs per basic block")
-OPTION_DEFAULT(uint, max_bb_instrs, 16, "maximum instrs per basic block")
+OPTION_DEFAULT(uint, max_bb_instrs, IF_X86_64_ELSE(64, 16), "maximum instrs per basic block")
 OPTION_DEFAULT(uint, quick_rw, 0, "quick rewrite")
+OPTION_DEFAULT(uint, rw_verify, 0, "reject AVX-512 instructions left after rewriting")
+OPTION_DEFAULT(bool, rw_no_host_avx512_xstate, false,
+               "test only: dravx's own XSAVE/signal handling ignores host AVX-512 xstate; "
+               "frame and XSAVE contents still come from this host")
+OPTION_DEFAULT(uint, rw_dirty_blocks, 65536,
+               "dirty-mode blocks one thread may run before the VEX upper-zero marks turn on")
+OPTION_DEFAULT(uint, rw_dirty_pct, 1,
+               "share of elapsed time, in percent, dirty-mode dispatch may take before the marks turn on")
+OPTION_DEFAULT_INTERNAL(uint, rw_fail_resets, 0,
+                        "test only: the first N cache resets abort as on a thread synch failure")
 PC_OPTION_DEFAULT(bool, process_SEH_push, IF_RETURN_AFTER_CALL_ELSE(true, false),
                   "break bb's at an SEH push so we can see the frame pushed on in "
                   "interp, required for -borland_SEH_rct")
@@ -1110,9 +1122,13 @@ OPTION_DEFAULT(bool, bb_ibl_targets, IF_X86_ELSE(false, true), "enable BB to BB 
  */
 OPTION(bool, bb_ibt_table_includes_traces, "BB IBT tables holds trace targets also")
 
-PC_OPTION(bool, bb_single_restore_prefix, "BBs use single restore prefixes")
-
-OPTION(bool, trace_single_restore_prefix, "Traces use single restore prefixes")
+/* Restore flags and XAX once in the x64 lookup routine instead of emitting
+ * the sequence at every target. Keep both table formats compatible.
+ */
+PC_OPTION_DEFAULT(bool, bb_single_restore_prefix, IF_X86_64_ELSE(true, false),
+                  "BBs use single restore prefixes")
+OPTION_DEFAULT(bool, trace_single_restore_prefix, IF_X86_64_ELSE(true, false),
+               "Traces use single restore prefixes")
 
 OPTION_DEFAULT_INTERNAL(
     uint, rehash_unlinked_threshold, 100,

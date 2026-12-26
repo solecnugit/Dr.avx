@@ -83,6 +83,9 @@
 #include "ksynch.h"
 #include "tls.h" /* tls_reinstate_selector */
 #include "../translate.h"
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 
 #ifdef LINUX
 #    include "include/syscall.h"
@@ -1143,6 +1146,7 @@ signal_thread_inherit(dcontext_t *dcontext, void *clone_record)
             record->clone_flags = CLONE_VFORK | CLONE_VM | SIGCHLD;
         }
 #endif
+        IF_X86_64(dcontext->rw_vfork_child = TEST(CLONE_VFORK, record->clone_flags));
 
         /* Handlers are either inherited or shared. */
         if (TEST(CLONE_SIGHAND, record->clone_flags)) {
@@ -3135,12 +3139,19 @@ translate_sigcontext(dcontext_t *dcontext, kernel_ucontext_t *uc, bool avoid_fai
      * initexit lock is easier
      */
     d_r_mutex_lock(&thread_initexit_lock);
+    dcontext->fault_mxcsr_valid = false;
     /* PR 214962: we assume we're going to relocate to this stored context,
      * so we restore memory now
      */
     if (translate_mcontext(dcontext->thread_record, &mcontext, true /*restore memory*/,
                            f)) {
         mcontext_to_ucontext(uc, &mcontext);
+#if defined(X86) && defined(X64)
+        /* A rewritten sequence ran under its own MXCSR: show the program's
+         * control bits, keeping the sticky flags raised so far, as a trap needs. */
+        if (dcontext->fault_mxcsr_valid && sc->fpstate != NULL)
+            sc->fpstate->mxcsr = dcontext->fault_mxcsr | (sc->fpstate->mxcsr & 0x3f);
+#endif
         success = true;
     } else {
         if (avoid_failure) {
@@ -3215,11 +3226,16 @@ thread_set_self_context(void *cxt)
     dcontext_t *dcontext = get_thread_private_dcontext();
 #endif
 #ifdef LINUX
-#    ifdef X86
-    byte *xstate = get_and_initialize_xstate_buffer(dcontext);
-    frame.uc.uc_mcontext.fpstate = &((kernel_xstate_t *)xstate)->fpstate;
-#    endif /* X86 */
     frame.uc.uc_mcontext = *sc;
+#    ifdef X86
+    /* thread_set_self_mcontext passes no fpstate. Without one, sigreturn
+     * would load the initial state into every vector register, so
+     * save_fpstate fills one from the mcontext. */
+    if (frame.uc.uc_mcontext.fpstate == NULL) {
+        byte *xstate = get_and_initialize_xstate_buffer(dcontext);
+        frame.uc.uc_mcontext.fpstate = &((kernel_xstate_t *)xstate)->fpstate;
+    }
+#    endif /* X86 */
 #endif
     IF_ARM(ASSERT_NOT_TESTED());
 #if defined(X86)
@@ -3467,6 +3483,129 @@ get_sigcontext_from_pending(thread_sig_info_t *info, int sig)
     return get_sigcontext_from_rt_frame(&info->sigpending[sig]->rt_frame);
 }
 
+#if defined(LINUX) && defined(X86)
+/* dravx keeps the opmask registers, the VEX upper-zero markers, and the ZMM
+ * bits that AVX2 lacks in TLS. Hardware saves that state in the signal frame
+ * and restores it at sigreturn, so a copy follows the frame's xstate. Its tag
+ * holds the frame's address, and sigreturn clears it, so only a frame DR built
+ * restores it.
+ */
+#    define ZMM_STATE_START offsetof(spill_state_t, k_regs)
+#    define ZMM_STATE_SIZE \
+        (offsetof(spill_state_t, zmm_regs) + MCXT_NUM_SIMD_SLOTS * sizeof(dr_zmm_t) - \
+         ZMM_STATE_START)
+#    define ZMM_STATE_TAG ((ptr_uint_t)0x7a6d6d7374617465ULL)
+/* The area is 64-aligned after the xstate: a tag, then the state. */
+#    define ZMM_STATE_FRAME_SIZE (63 + 16 + ZMM_STATE_SIZE)
+
+static byte *
+zmm_state_area(kernel_fpstate_t *fpstate)
+{
+    return (byte *)ALIGN_FORWARD((byte *)fpstate + signal_frame_extra_size(false), 64);
+}
+
+/* When the frame's xstate has AVX-512 components, the handler reads and edits
+ * the state there, as natively.
+ */
+static void
+frame_xstate(dcontext_t *dcontext, kernel_fpstate_t *fpstate, bool load)
+{
+#    ifdef X86_64
+    if (fpstate->sw_reserved.magic1 != FP_XSTATE_MAGIC1)
+        return;
+    rewrite_xstate_signal(dcontext, (byte *)fpstate,
+                          fpstate->sw_reserved.extended_size - FP_XSTATE_MAGIC2_SIZE,
+                          fpstate->sw_reserved.xstate_bv, load);
+#    endif
+}
+
+static void
+save_zmm_state(dcontext_t *dcontext, sigframe_rt_t *app_frame)
+{
+    kernel_fpstate_t *fpstate = app_frame->uc.uc_mcontext.fpstate;
+    if (fpstate == NULL)
+        return;
+    byte *area = zmm_state_area(fpstate);
+    byte *state = (byte *)&dcontext->local_state->spill_space + ZMM_STATE_START;
+    TRY_EXCEPT(
+        dcontext,
+        {
+            memcpy(area + 16, state, ZMM_STATE_SIZE);
+            *(ptr_uint_t *)area = (ptr_uint_t)app_frame ^ ZMM_STATE_TAG;
+            frame_xstate(dcontext, fpstate, false);
+        },
+        {});
+}
+
+static void
+init_zmm_state(dcontext_t *dcontext)
+{
+    spill_state_t *state = &dcontext->local_state->spill_space;
+    memset(state->k_regs, 0, sizeof(state->k_regs));
+    memset(state->vex_zero, 0xff, sizeof(state->vex_zero));
+#    if MCXT_NUM_SIMD_SLOTS > 16
+    memset(&state->zmm_regs[16], 0, (MCXT_NUM_SIMD_SLOTS - 16) * sizeof(dr_zmm_t));
+#    endif
+}
+
+/* Like the kernel, sigreturn loads the frame's xstate, and the initial state
+ * for what it lacks. Only a frame DR built has a valid private copy.
+ */
+static void
+restore_zmm_state(dcontext_t *dcontext, sigframe_rt_t *app_frame, sigcontext_t *sc)
+{
+    if (sc->fpstate == NULL) {
+        init_zmm_state(dcontext);
+        return;
+    }
+    byte *area = zmm_state_area(sc->fpstate);
+    byte *state = (byte *)&dcontext->local_state->spill_space + ZMM_STATE_START;
+    TRY_EXCEPT(
+        dcontext,
+        {
+            if (*(ptr_uint_t *)area == ((ptr_uint_t)app_frame ^ ZMM_STATE_TAG)) {
+                memcpy(state, area + 16, ZMM_STATE_SIZE);
+                *(ptr_uint_t *)area = 0;
+            } else
+                init_zmm_state(dcontext);
+            frame_xstate(dcontext, sc->fpstate, true);
+        },
+        { init_zmm_state(dcontext); });
+    /* A handler can leave a nonzero upper half in the frame. */
+    IF_X86_64(rewrite_check_zmm_upper(dcontext));
+}
+
+/* Linux starts every handler with the initial FPU state: zero x87, vector and
+ * opmask registers, an empty x87 stack under control word 0x37f, and MXCSR
+ * 0x1f80. These reset the copy the kernel loads at DR's sigreturn, the live
+ * state DR enters the cache with, and dravx's TLS copy.
+ */
+static void
+init_fpstate(kernel_fpstate_t *fpstate)
+{
+    uint mxcsr_mask = fpstate->mxcsr_mask;
+    memset(fpstate, 0, offsetof(kernel_fpstate_t, reserved2));
+    fpstate->cwd = 0x37f;
+    fpstate->mxcsr = 0x1f80;
+    fpstate->mxcsr_mask = mxcsr_mask;
+    /* XRSTOR loads the initial value of every component absent from XSTATE_BV. */
+    if (fpstate->sw_reserved.magic1 == FP_XSTATE_MAGIC1)
+        ((kernel_xstate_t *)fpstate)->xstate_hdr.xstate_bv = 0;
+}
+
+static void
+init_live_fpstate(dcontext_t *dcontext)
+{
+    static kernel_fpstate_t init ALIGN_VAR(16) = { .cwd = 0x37f, .mxcsr = 0x1f80 };
+    priv_mcontext_t *mc = get_mcontext(dcontext);
+    memset(mc->simd, 0, sizeof(mc->simd));
+    memset(mc->opmask, 0, sizeof(mc->opmask));
+    proc_restore_fpstate((byte *)&init);
+}
+#else
+#    define ZMM_STATE_FRAME_SIZE 0
+#endif
+
 /* Returns the address on the appropriate signal stack where we should copy
  * the frame.
  * If frame is NULL, assumes signal happened while in DR and has been delayed,
@@ -3522,8 +3661,8 @@ get_sigstack_frame_ptr(dcontext_t *dcontext, thread_sig_info_t *info, int sig,
          */
         size_t frame_sz_max = sizeof(sigframe_rt_t) + REDZONE_SIZE +
             IF_LINUX(IF_X86((sc->fpstate == NULL ? 0
-                                                 : signal_frame_extra_size(
-                                                       true)) +)) 64 /* align + slop */;
+                                                 : signal_frame_extra_size(true) +
+                                                       ZMM_STATE_FRAME_SIZE) +)) 64 /* align + slop */;
         if (sp > (byte *)frame && sp < (byte *)frame + frame_sz_max) {
             sp = (byte *)frame;
             /* We're probably *on* the stack right where we want to put the frame! */
@@ -3566,7 +3705,7 @@ get_sigstack_frame_ptr(dcontext_t *dcontext, thread_sig_info_t *info, int sig,
          * kernel does, but we're not tracking app actions to know whether
          * we can skip lazy fpstate on the delay
          */
-        sp -= signal_frame_extra_size(true);
+        sp -= signal_frame_extra_size(true) + ZMM_STATE_FRAME_SIZE;
     } else {
         if (sc->fpstate != NULL) {
             /* The kernel doesn't seem to lazily include avx, so we don't either,
@@ -3574,7 +3713,7 @@ get_sigstack_frame_ptr(dcontext_t *dcontext, thread_sig_info_t *info, int sig,
              * fpstate pointer is non-NULL, then we assume there's space for
              * full xstate
              */
-            sp -= signal_frame_extra_size(true);
+            sp -= signal_frame_extra_size(true) + ZMM_STATE_FRAME_SIZE;
             DOCHECK(1, {
                 ASSERT(YMM_ENABLED() || !ZMM_ENABLED());
                 if (YMM_ENABLED()) {
@@ -3842,7 +3981,7 @@ copy_frame_to_stack(dcontext_t *dcontext, thread_sig_info_t *info, int sig,
     uint size = frame_size;
 #if defined(LINUX) && defined(X86)
     sigcontext_t *sc = get_sigcontext_from_rt_frame(frame);
-    size += (sc->fpstate == NULL ? 0 : signal_frame_extra_size(true));
+    size += (sc->fpstate == NULL ? 0 : signal_frame_extra_size(true) + ZMM_STATE_FRAME_SIZE);
 #endif /* LINUX && X86 */
 
     LOG(THREAD, LOG_ASYNCH, 3, "copy_frame_to_stack: rt=%d, src=" PFX ", sp=" PFX "\n",
@@ -3921,6 +4060,10 @@ copy_frame_to_stack(dcontext_t *dcontext, thread_sig_info_t *info, int sig,
         LOG(THREAD, LOG_ASYNCH, 3, "updated uc_stack @" PFX " to " PFX "\n",
             &f_new->uc.uc_stack, info->app_sigstack.ss_sp);
         f_new->uc.uc_stack = info->app_sigstack;
+#endif
+#if defined(LINUX) && defined(X86)
+        if (dcontext != NULL)
+            save_zmm_state(dcontext, f_new);
 #endif
 
         /* Store the prior mask, for restoring in sigreturn. */
@@ -5051,7 +5194,13 @@ record_pending_signal(dcontext_t *dcontext, int sig, kernel_ucontext_t *ucxt,
          */
     } else if (thread_synch_check_state(dcontext, THREAD_SYNCH_NO_LOCKS) &&
                /* Avoid grabbing locks for xl8 while in a suspended state (i#3026). */
-               ksynch_get_value(&ostd->suspended) == 0) {
+               ksynch_get_value(&ostd->suspended) == 0 &&
+               /* d_r_dispatch receives pending signals before it enters the cache.
+                * Delivering one at its safe spots instead leaves the spot without
+                * clearing the thread's synch permission, so a later signal is
+                * delivered while the thread holds a lock such as bb_building_lock.
+                */
+               dcontext->whereami != DR_WHERE_DISPATCH) {
         /* The signal interrupted DR or the client but it's at a safe spot so
          * deliver it now.
          */
@@ -6154,6 +6303,12 @@ execute_handler_from_cache(dcontext_t *dcontext, int sig, sigframe_rt_t *our_fra
 
     /* copy frame to appropriate stack and convert to non-rt if necessary */
     copy_frame_to_stack(dcontext, info, sig, our_frame, (void *)xsp, false /*!pending*/);
+#if defined(LINUX) && defined(X86)
+    /* The kernel loads the handler's FPU state from our frame at our sigreturn. */
+    if (get_sigcontext_from_rt_frame(our_frame)->fpstate != NULL)
+        init_fpstate(get_sigcontext_from_rt_frame(our_frame)->fpstate);
+    init_zmm_state(dcontext);
+#endif
     LOG(THREAD, LOG_ASYNCH, 3, "\tcopied frame from " PFX " to " PFX "\n", our_frame,
         xsp);
     sigcontext_t *app_sc = get_sigcontext_from_app_frame(info, sig, (void *)xsp);
@@ -6396,6 +6551,10 @@ execute_handler_from_dispatch(dcontext_t *dcontext, int sig)
      * location and convert to non-rt if necessary
      */
     copy_frame_to_stack(dcontext, info, sig, frame, xsp, true /*pending*/);
+#if defined(LINUX) && defined(X86)
+    init_live_fpstate(dcontext);
+    init_zmm_state(dcontext);
+#endif
     /* now point at the app's frame */
     sc = get_sigcontext_from_app_frame(info, sig, (void *)xsp);
 
@@ -6920,6 +7079,7 @@ execute_default_action(dcontext_t *dcontext, int sig, sigframe_rt_t *frame,
                  */
                 info = (thread_sig_info_t *)dcontext->signal_field;
                 info->sigstack.ss_sp = NULL;
+                exiting_on_sigstack = true;
                 /* We enter from several different places, so rewind until
                  * top-level kstat.
                  */
@@ -7230,6 +7390,7 @@ handle_sigreturn(dcontext_t *dcontext, void *ucxt_param, int style)
             (sc->fpstate->sw_reserved.magic1 == FP_XSTATE_MAGIC1 &&
              *(int *)((byte *)sc->fpstate + sc->fpstate->sw_reserved.extended_size -
                       FP_XSTATE_MAGIC2_SIZE) == FP_XSTATE_MAGIC2)));
+        IF_X86(restore_zmm_state(dcontext, frame, sc));
 #elif defined(MACOS)
         ucxt = (kernel_ucontext_t *)ucxt_param;
         if (ucxt == NULL) {

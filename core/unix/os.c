@@ -3727,7 +3727,7 @@ os_thread_sleep(uint64 milliseconds)
     int res;
 #else
     struct timespec remain;
-    int count = 0;
+    uint64 end = query_time_millis() + milliseconds;
 #endif
     struct timespec req;
     req.tv_sec = (milliseconds / 1000);
@@ -3758,13 +3758,11 @@ os_thread_sleep(uint64 milliseconds)
                                 */
                                req.tv_nsec - remain.tv_nsec < 100000 ||
                                req.tv_nsec - remain.tv_nsec > -100000));
-        /* not unusual for client threads to use itimers and have their run
-         * routine sleep forever
-         */
-        if (count++ > 3 && !IS_CLIENT_THREAD(get_thread_private_dcontext())) {
-            ASSERT_NOT_REACHED();
-            break; /* paranoid */
-        }
+        /* A thread's own itimer can interrupt the sleep any number of times,
+         * and the kernel's slack can keep remain from shrinking, so the
+         * clock bounds the sleep instead. */
+        if (query_time_millis() >= end)
+            break;
         req = remain;
     }
 #endif
@@ -5413,6 +5411,28 @@ sys_param(dcontext_t *dcontext, int num)
     return *sys_param_addr(dcontext, num);
 }
 
+#ifdef LINUX
+/* Whether the syscall dcontext is about to make leaves its caller asleep in
+ * the kernel until the new child calls execve or exits. */
+bool
+os_syscall_is_vfork(dcontext_t *dcontext)
+{
+    int sysnum = os_normalized_sysnum((int)MCXT_SYSNUM_REG(get_mcontext(dcontext)), NULL, dcontext);
+#    ifdef SYS_vfork
+    if (sysnum == SYS_vfork)
+        return true;
+#    endif
+    if (sysnum == SYS_clone)
+        return TEST(CLONE_VFORK, sys_param(dcontext, 0));
+    if (sysnum == SYS_clone3) {
+        uint64 flags;
+        return d_r_safe_read((void *)sys_param(dcontext, 0), sizeof(flags), &flags) &&
+            TEST(CLONE_VFORK, flags);
+    }
+    return false;
+}
+#endif
+
 void
 set_syscall_param(dcontext_t *dcontext, int param_num, reg_t new_value)
 {
@@ -6345,7 +6365,7 @@ handle_execve_post(dcontext_t *dcontext)
  * also clean up at process exit and before thread creation.  we could do this
  * in d_r_dispatch but too rare to be worth a flag check there.
  */
-static void
+void
 cleanup_after_vfork_execve(dcontext_t *dcontext)
 {
     thread_record_t **threads;

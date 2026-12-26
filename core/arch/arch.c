@@ -51,6 +51,9 @@
 #include "../fcache.h"
 #include "proc.h"
 #include "instrument.h"
+#ifdef X86_64
+#    include "rewrite.h"
+#endif
 
 #if defined(DEBUG) || defined(INTERNAL)
 #    include "disassemble.h"
@@ -754,6 +757,9 @@ d_r_arch_init(void)
         GLOBAL_DCONTEXT, sizeof(*d_r_avx512_code_in_use) HEAPACCT(ACCT_OTHER));
     *d_r_avx512_code_in_use = false;
 #endif
+#ifdef X86_64
+    rewrite_init();
+#endif
 
 #ifdef CHECK_RETURNS_SSE2
     if (proc_has_feature(FEATURE_SSE2)) {
@@ -945,6 +951,9 @@ d_r_arch_exit(IF_WINDOWS_ELSE_NP(bool detach_stacked_callbacks, void))
 #ifdef X86
     heap_reachable_free(GLOBAL_DCONTEXT, d_r_avx512_code_in_use,
                         sizeof(*d_r_avx512_code_in_use) HEAPACCT(ACCT_OTHER));
+#endif
+#ifdef X86_64
+    rewrite_exit();
 #endif
 
     interp_exit();

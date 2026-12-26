@@ -658,6 +658,8 @@ enum {
     EXIT_REASON_SINGLE_STEP,
     /* We need to raise a kernel xfer event on an rseq-native abort. */
     EXIT_REASON_RSEQ_ABORT,
+    /* A ZMM0-15 write or an XRSTOR ran while dravx left VEX upper-zero marks out. */
+    EXIT_REASON_ZMM_UPPER,
 };
 
 /* Number of nested calls into native modules that we support.  This number
@@ -1061,6 +1063,20 @@ struct _dcontext_t {
     ushort ymm_used_bitmap; /* ymm0~15 registers occupied bitmap in current bb level */
     ushort high_ymm_is_spilled_bitmap; /* ymm16~31 registers is spilled bitmap */
     bool will_execute_avx512_bb; /* whether the current bb will be executed */
+    /* The program's MXCSR when a fault interrupts a rewritten sequence that
+     * runs under its own, found by rewrite_restore_fault_state. */
+    bool fault_mxcsr_valid;
+    uint fault_mxcsr;
+    /* dravx: a thread created by vfork or clone with CLONE_VFORK, and a
+     * parent between such a syscall and its next d_r_dispatch entry. */
+    bool rw_vfork_child;
+    bool rw_in_vfork;
+    /* dravx: while the marks are off, this thread's ZMM upper state may be
+     * nonzero, so it runs only its own marked blocks, kept in rw_dirty_tab;
+     * rw_dirty_run counts them since it went dirty. */
+    bool rw_dirty;
+    uint rw_dirty_run;
+    void *rw_dirty_tab;
 };
 
 /* sentinel value for dcontext_t* used to indicate

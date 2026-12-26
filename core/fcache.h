@@ -83,6 +83,8 @@ extern mutex_t reset_pending_lock;
 /* indicates a call to fcache_reset_all_caches_proactively() is pending from d_r_dispatch
  */
 extern uint reset_pending;
+/* whether fcache_reset_all_caches_proactively() is suspending or resetting */
+extern bool reset_in_progress;
 
 void
 fcache_init(void);

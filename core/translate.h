@@ -54,6 +54,8 @@ enum {
     TRANSLATE_IDENTICAL = 0x0001,    /* otherwise contiguous */
     TRANSLATE_OUR_MANGLING = 0x0002, /* added by our own mangling (PR 267260) */
     TRANSLATE_CLEAN_CALL = 0x0004,   /* Added by our own mangling. */
+    /* Our mangling's epilogue, which translates to the next app instr. */
+    TRANSLATE_OUR_MANGLING_EPILOGUE = 0x0008,
 };                                   /* no typedef b/c we need ushort not int */
 
 /* Translation table entry (case 3559).

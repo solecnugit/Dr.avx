@@ -115,13 +115,12 @@ memquery_library_bounds_by_iterator_internal(
     /* If name is non-NULL, start can be NULL, so we have to walk the whole
      * address space even when we have syscalls for memquery (e.g., on Mac).
      * Even if start is non-NULL, it could be in the middle of the library.
+     * Linux uses static buffers for both iterators. Use the outer buffer even
+     * before heap init: walking a module's headers can query a later mapping
+     * using the inner buffer while we still need this iterator.
      */
     funcs->memquery_iterator_start(&iter, NULL,
-                                   /* We're never called from a fragile place like a
-                                    * signal handler, so as long as it's not real early
-                                    * it's ok to alloc.
-                                    */
-                                   dynamo_heap_initialized);
+                                   IF_LINUX_ELSE(true, dynamo_heap_initialized));
     libname[0] = '\0';
     while (funcs->memquery_iterator_next(&iter)) {
         LOG(GLOBAL, LOG_VMAREAS, 5, "start=" PFX " end=" PFX " prot=%x comment=%s\n",
