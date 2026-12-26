@@ -29,7 +29,7 @@ For a Debug build, configure with `-DCMAKE_BUILD_TYPE=Debug -DDEBUG=ON -DDR_FAST
 ./build/bin64/dravx -- <program> [args...]
 
 # Example: a unit test with AVX-512 instructions
-./build/bin64/dravx -- ./unittests/vadd_avx512
+./build/bin64/dravx -- ./tests/unittest/vinteger/vinteger_avx512
 ```
 
 Everything after `--` goes to the target program. On a CPU with AVX‑512, run the binary natively too to cross‑check results.
