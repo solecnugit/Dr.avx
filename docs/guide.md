@@ -34,8 +34,8 @@ The rewriting system consists of several key components:
         0x0000000000401263  62 f1 fd 48 6f 44 24 06 
         vmovdqa64 {%k0} 0x00000180(%rsp)[64byte] -> %zmm0
     ```
-2. **Function Dispatch**: The `rewrite_funcs[]` array maps opcodes to their corresponding rewrite functions
-3. **Rewrite Functions**: Individual functions that handle the transformation of specific instructions
+2. **Function Dispatch**: `exec_rewrite_avx512_instr` first tries `lower_to_vex`, which turns unmasked XMM/YMM forms without broadcast or embedded rounding into their VEX equivalents. Everything else goes through the `rewrite_funcs[]` array, which maps opcodes to rewrite functions
+3. **Rewrite Functions**: One handler per instruction family (e.g., `rw_func_integer`, `rw_func_vector_fp`, `rw_func_shift`), which switches on the opcode for per-instruction details
 4. **Register Management**: Utilities for managing register spills and TLS state
 5. **Instruction Generation**: Helper functions for creating replacement instruction sequences
 
@@ -45,7 +45,7 @@ The system uses opcode indices defined in `/core/ir/x86/opcode_api.h` to map ins
 
 ```c
 #define AVX512_FIRST_OP OP_vmovss
-#define AVX512_LAST_OP OP_vshufi64x2
+#define AVX512_LAST_OP OP_vgf2p8mulb
 #define TO_AVX512_RWFUNC_INDEX(opcode) (opcode - AVX512_FIRST_OP)
 ```
 
@@ -59,45 +59,45 @@ The `rewrite_funcs[]` array in `core/arch/rewrite.c` maps opcode indices to rewr
 
 **Process**:
 1. Find the appropriate index for your instruction using the opcode value
-2. Replace `rw_func_empty` with your function name
+2. Replace `rw_func_empty` with a function name. If a family handler already covers similar instructions, point the slot at it and add the opcode to its `switch`; write a new handler only for a new family
 3. Add a comment with the opcode number for reference
 
 **Example**:
 ```c
 instr_rewrite_func_t *rewrite_funcs[] = {
-    /* 1 OP_AVX512_vmovss */ rw_func_empty,
-    /* 2 OP_AVX512_vmovsd */ rw_func_empty,  // <- rw_func_vmovsd to register
+    /* 1 OP_AVX512_vmovss */ rw_func_scalar_move,
+    /* 2 OP_AVX512_vmovsd */ rw_func_scalar_move,  // two opcodes share one family handler
     // ...
 };
 ```
 
 **Important Notes**:
 - The array index corresponds to `(opcode - AVX512_FIRST_OP)`
+- A `_Static_assert` checks that the array covers the whole opcode range
 - Comments should include the array index number for easy reference
 - Use `rw_func_empty` for unimplemented instructions
-- Use `rw_func_invalid` for invalid or unsupported opcodes
+- Use `rw_func_invalid` for non-AVX-512 opcodes inside the range (e.g., SHA, MPX)
+- `scripts/generate_coverage.py` builds `docs/coverage.md` from this array; rerun it after registering instructions
 
 ### Step 2: Add Function Declaration to `rewrite.h`
 
-Add your function declaration to the header file to make it available system-wide.
+Skip this step when you reuse an existing family handler. For a new handler, add its declaration to the header file to make it available system-wide.
 
 **Location**: `core/arch/rewrite.h`
 
 **Process**:
-1. Find the appropriate location (functions are roughly ordered by opcode number)
-2. Add your function declaration with the standard signature
-3. Include a comment with the opcode index number
+1. Add your function declaration with the standard signature next to the other family handlers
 
 **Function Signature**:
 ```c
 instr_t *
-rw_func_your_instruction(dcontext_t *dcontext, instrlist_t *ilist, instr_t *instr, app_pc instr_start);
+rw_func_your_family(dcontext_t *dcontext, instrlist_t *ilist, instr_t *instr, app_pc instr_start);
 ```
 
 **Example**:
 ```c
-instr_t * /* 154 */
-rw_func_vpaddd(dcontext_t *dcontext, instrlist_t *ilist, instr_t *instr, app_pc instr_start);
+instr_t *
+rw_func_integer(dcontext_t *dcontext, instrlist_t *ilist, instr_t *instr, app_pc instr_start);
 ```
 
 **Parameters Explained**:
@@ -175,6 +175,7 @@ rw_func_your_instruction(dcontext_t *dcontext, instrlist_t *ilist, instr_t *inst
 - Handle different register sizes (XMM/YMM/ZMM) appropriately
 - Support both register and memory operands
 - Return the first instruction in the replacement sequence
+- Return `NULL` for an operand form you do not handle; the driver then reports it as unimplemented
 
 ## TLS State Management
 
@@ -308,12 +309,6 @@ reg_id_t find_available_spill_zmm_avoiding(reg_id_t avoid1, reg_id_t avoid2, reg
 // Find spill register avoiding a variable number of registers
 reg_id_t find_available_spill_xmm_avoiding_variadic(int num_regs, ...);
 reg_id_t find_available_spill_ymm_avoiding_variadic(int num_regs, ...);
-```
-
-**GPR (General Purpose Register) Selection**:
-```c
-// Find available general-purpose registers for address calculations
-reg_id_t find_one_available_spill_gpr_avoiding_variadic(int num_avoids, ...);
 ```
 
 ### Spill Management Patterns
@@ -491,7 +486,7 @@ instrlist_concat_next_instr(ilist, 4, instr1, instr2, instr3, instr4);
 
 ### Unit Tests
 
-Create unit tests in the `unittests/` directory, one unittests should contain 3 implementation: C emulation, assembly emulation, AVX-512 origin implementation to cross-validate.
+Add a directory under `tests/unittest/<name>/` with an assembly file that exercises the instruction forms (register, memory, masked, zeroing, broadcast), a C driver that calls it and prints the results, and a `Makefile` (see `tests/unittest/vshift/`). Check correctness by comparing the output under Dr.avx with a native run on an AVX-512 machine.
 
 ### Debug Output
 
@@ -517,7 +512,7 @@ Use debug macros to trace rewrite operations:
 
 ### Code Organization
 
-1. **Consistent Naming**: Use the pattern `rw_func_<instruction_name>`
+1. **Consistent Naming**: Use the pattern `rw_func_<family>` (e.g., `rw_func_shift`)
 2. **Helper Functions**: Create separate generator functions for different operand combinations
 3. **Template Usage**: Use provided templates for common patterns when possible
 4. **Documentation**: Include comprehensive comments explaining complex logic
